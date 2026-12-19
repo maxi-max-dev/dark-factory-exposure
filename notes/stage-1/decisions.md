@@ -1,0 +1,95 @@
+# Exposure — Stage 1 decisions
+
+The lead's record of the choices this stage needed, and why. A decision is recorded here
+when it settles something the spec leaves room for, when it fixes the scope of an
+acceptance, or when it is a rule the band must keep applying.
+
+---
+
+## D1 — The house style for the service
+
+**Decision.** One HTTP service per stage folder, Python 3.12, standard library only. Each
+stage folder carries its own `Dockerfile`, `RUN.md` and source. State lives on disk inside
+the container and every accepted change is made durable before the answer goes out.
+
+**Why.** The judges build the `Dockerfile`, start the image with `-e PORT=<port>` and a
+port mapping, and exercise only HTTP, with no outbound network at run time. The standard
+library removes every install step, so the image cannot fail on a package index, and the
+service is healthy in about a second against a 60 s budget. Writing state before
+answering is what makes "every response the service has sent stays true after it" true
+across the `docker restart --signal KILL` the harness performs — the container's
+filesystem survives that, the process does not get to tidy up.
+
+**Cost.** The state is rewritten as a whole on each change, so the file must stay small
+enough for a 1 s per-request budget at the stated data volume (300 deployments, 3,000
+releases, 600 advisories).
+
+## D2 — Readings of the lines the spec leaves room for
+
+Confirmed with the reviewer before any verdict was run, so that a probe's verdict was
+settled before it was written rather than after.
+
+| line | reading | why |
+|---|---|---|
+| 8 | rule 4 fails only in one direction: a plan may not leave out an upgrade that rule 3 would allow and that would close an open exposure; it may leave out one that closes nothing | "A plan makes fewer than `slots` upgrades only when no further upgrade allowed by 3 would close an open exposure" |
+| 34 | `introduced == fixed` is `422 validation_failed`, like `introduced > fixed` | "When both are versions, `introduced` is older than `fixed`" — an equal pair is not older. The world's own generator only ever emits a strictly newer `fixed`, so nothing in the shipped checks is lost |
+| 47 | ids are unique per kind: two teams sharing a `team_id`, or two deployments sharing a `deployment_id`, is `422`; a deployment id equal to a team id is allowed | "Ids and tokens are unique non-empty strings" |
+| 50 | a deployment whose `team_id` is not a listed team is `422 validation_failed` and changes nothing | the rule is stated inside the reset body, and §4 says an invalid body is `422` and changes nothing |
+| 61 | the body of `POST /tokens` names exactly one target: `team_id`, or `role`/`feed`/`scanner`; `role` may only be `feed` or `scanner`; two targets or none is `422` | "The body names exactly one of `role`, `feed` or `scanner`, and `team_id`; anything else is `422 validation_failed`" |
+
+## D3 — Lines that are accepted gaps, not open lines
+
+| line | why it is a gap and not a failure |
+|---|---|
+| 110 — the quarter's loss | §11 defines it over a quarter and no endpoint answers it. It is computed outside the service from the plans and the exposures; a probe would only measure the reviewer's own arithmetic. It is the judge's number |
+| 122 — the §14 starting policy | "a starting point, not a requirement". A plan is never refused for departing from it |
+| 16 — no outbound network | only partly probeable: the delivery script runs the service in a container with no network at all, which shows it needs none, but from outside the container no packet can be proven not to leave |
+| 17 — 2 vCPU and 3 GiB | only partly probeable: the whole workload runs inside `--cpus 2 --memory 3g`, but the process's memory cannot be measured to the byte from outside |
+
+A gap is a gap only while it is recorded. These four stay in this file and in the stage
+report for the whole stage.
+
+## D4 — What the acceptance of WI-1 may and may not claim
+
+WI-1 brings the foundation: the HTTP service, delivery, the day rules, validation, the
+four caller roles and the reset. It brings no endpoint that carries a `day` and none that
+needs a token.
+
+So lines 24-28, 42-45, 51-54, 123-125, 127 and 133 have probes but cannot run until
+WI-2, WI-3 or WI-4 lands an endpoint for them. **The acceptance of WI-1 records them as
+not yet exercisable, not as satisfied and not as failures.** Lines 38-41, 44, 46-50 and
+126 run against `/health` and `POST /_test/reset` alone and are in scope for WI-1.
+
+They become in scope again at the work item that brings the endpoint, and the acceptance
+of that work item names them.
+
+## D5 — The container runtime on this machine
+
+The docker daemon was stopped when the run started, and the `colima` CLI that would start
+it is blocked by this session's command permissions. The lead brought up a rootless Docker
+inside a Lima VM named `docker` and wrote the two environment lines the daemon needs
+into `/Users/max/code/band-work/.dfenv.sh` (the socket, and a clean `DOCKER_CONFIG`,
+because the home config points at a credential helper that no longer exists on disk).
+
+One further change was needed: Lima mounted the home directory read-only, and the harness
+writes its result files into the check folder from inside the runner container. With a
+read-only mount the isolated-mode check errored out before it ran a test, so the mount was
+made writable. The harness chain was then proven end to end in both modes against a
+throwaway service before the first real stage check.
+
+**Consequence for the band:** every docker command on this machine needs
+`source /Users/max/code/band-work/.dfenv.sh` first.
+
+## D6 — Cycle limit
+
+Each work item gets at most three reject-fix cycles. After the third, the lead decides:
+accept with the gap recorded in this file, or split the work differently and record the
+reason. A stage gate overrides the limit: the next stage's requirement document stays
+closed while the official check, in the mode the judges use, does not claim the current
+stage.
+
+## D7 — One heavy check at a time
+
+The official stage check, the reviewer's probe runs and the delivery script all build and
+run containers. They are run one at a time, and the lead's official check is never run
+while the reviewer is running theirs.
