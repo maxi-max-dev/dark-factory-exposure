@@ -276,15 +276,31 @@ request is found under the same caller.
 Raised by the builder with measurements behind it, and it is a lead decision because it
 changes the shape of the storage layer and where it is done.
 
-**The measurement.** At WI-1's state size — a few kilobytes — 50 concurrent writes took
-0.061 s, which is sixteen times inside the 1 s budget. At the volume of §2 *plus* the
-replay store WI-2 adds (20 teams, 300 deployments of 30 packages, 3,000 releases, 600
-advisories, 5,000 keyed responses) the state is 1.9 MB, of which 8-10 ms is
-`json.dumps` of the whole state and 1 ms is the write and its fsync. The store's lock
-serialises the writes, so 50 concurrent writes come to about 0.47 s — inside the budget,
-but with a factor of two of headroom instead of a factor of sixteen. And the state keeps
-growing: every request adds a keyed response, and §2 bounds the *data* volume, not the
-number of requests.
+**The measurement, corrected after the reviewer measured where the time goes.** The
+figures first recorded here were the right shape but the wrong comparison. At the
+standard fleet — a 3.7 KiB state — 50 concurrent writes take 0.061 s. At the volume
+WI-1 can actually reach — 20 teams, 300 deployments, a 38 KiB state, with no releases,
+no advisories and no replay store — the same burst takes **0.46-0.55 s** (three runs:
+0.462, 0.550, 0.466). That is half the 1 s budget before WI-2 adds anything, so the
+number the log has to beat is about 0.5 s at 38 KiB, not 0.061 s.
+
+A single write, alone, costs 1.37 ms at 3.7 KiB and 1.51 ms at 38 KiB: the whole-state
+dump barely moves it. Fifty in flight cost 9-11 ms each. So at WI-1's size the driver is
+the *serialised durable write* — open, write, fsync, rename, directory fsync — and not
+the size of what is written. The dump only becomes the driver at the 1.9 MB the builder
+measured for the full §2 volume plus the replay store, where 8-10 ms of a ~10 ms write
+is `json.dumps`.
+
+**So the log has two things to remove, and the second is easy to miss.** It removes the
+O(state) dump, which is the part that grows without bound — §2 bounds the *data* volume,
+not the number of requests, and every request adds a keyed response. And it removes the
+rename and the directory fsync from every write, because an append needs neither: one
+append and one fsync against the current open, write, fsync, rename, directory fsync.
+What remains is the irreducible cost of answering only after the change is durable.
+
+The absolute figures may include this machine's durable-write cost, which the judges'
+machine need not share. The part that carries over is the growth with state size, and
+that is what the log removes.
 
 **The decision.** The append-only log goes in **WI-2**, not WI-6. The reasoning is
 ordering, not preference:
