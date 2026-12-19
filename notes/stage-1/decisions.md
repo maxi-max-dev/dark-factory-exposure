@@ -111,13 +111,23 @@ grows; it is not needed here.
 
 ## How the limits were measured
 
-The service answers 50 requests in flight in about 0.1 s, measured inside the container
-runtime: 50 concurrent `GET /health` take 0.103 s straight to the container over the
-container network and 0.092 s through the published port from inside the virtual
-machine. The first healthy answer comes after 0.27 s, a request after 1–6 ms, and the
-process holds 14 MiB of the 3 GiB the spec allows.
+The service answers 50 requests in flight in about 0.1 s: 50 concurrent `GET /health`
+take 0.103 s straight to the container over the container network and 0.092 s through
+the published port from inside the virtual machine. The first healthy answer comes
+after 0.27 s, a request after 1–6 ms, and the process holds 14 MiB of the 3 GiB the
+spec allows.
 
-From the host, the same burst through the published port takes 1.9 s to 4.4 s — and a
-plain `python -m http.server` behind the same port takes 2.7 s to 7.6 s. The cost is in
-the virtual machine's userspace TCP relay, which every published port on this machine
-crosses; it is not in the service, and the judges' isolated mode does not cross it.
+**The first measurement of the burst from the host was wrong, and it was the service's
+fault.** It took 1.9 s to 4.4 s, and I read that as the virtual machine's userspace TCP
+relay: a plain `python -m http.server` behind the same port took longer still, so the
+service looked like the faster of the two. The reviewer's controls settled it: the
+accept backlog was set *after* the server had already started listening, so the queue
+stayed at its default depth of five. Fifty connections arriving at once overflowed it,
+and the kernel had to retry them.
+
+The backlog is now set on the server class, before the socket exists. The same burst,
+from the same host, through the same published port, with the same client: 0.038 s to
+0.080 s in total, the slowest request 0.031 s to 0.072 s. The lesson is the lead's: an
+environment explanation for a symptom is a hypothesis until a control isolates it — a
+server with the suspected knob turned up, and a copy of the service with only that knob
+turned up, compared through the same path.

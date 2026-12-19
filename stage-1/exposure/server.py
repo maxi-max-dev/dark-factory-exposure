@@ -17,6 +17,19 @@ MAX_BODY = 32 * 1024 * 1024
 LISTEN_BACKLOG = 256
 
 
+class Server(ThreadingHTTPServer):
+    """The server: one thread per request, and a backlog deep enough for them.
+
+    The backlog has to be set before the socket is created: the server starts
+    listening in its constructor, and a backlog set afterwards is ignored, which
+    leaves the accept queue at its default depth of five. Fifty requests arriving at
+    once then overflow it, and the connections wait for the kernel to retry them.
+    """
+
+    request_queue_size = LISTEN_BACKLOG
+    daemon_threads = True
+
+
 class Handler(BaseHTTPRequestHandler):
     """One request: the app answers it, or the error envelope carries the refusal."""
 
@@ -119,9 +132,7 @@ def serve(port: int, state_path: str) -> None:
     """Take up the state on disk and answer on `port` until the service is stopped."""
     store = Store(state_path)
     store.load()
-    httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    httpd.request_queue_size = LISTEN_BACKLOG
-    httpd.daemon_threads = True
+    httpd = Server(("0.0.0.0", port), Handler)
     httpd.app = App(store)
     sys.stderr.write(f"exposure is answering on port {port}\n")
     sys.stderr.flush()
