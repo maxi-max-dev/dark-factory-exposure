@@ -93,3 +93,42 @@ stage.
 The official stage check, the reviewer's probe runs and the delivery script all build and
 run containers. They are run one at a time, and the lead's official check is never run
 while the reviewer is running theirs.
+
+## D8 — A re-opened exposure, the judge's loss, and the version a plan aims at
+
+Raised by the reviewer against the reference arithmetic in
+`challenges/exposure/test/world_1.py`. Three separate things, kept apart.
+
+**(a) What the service reports.** §9 says "An exposure that closes and later holds again
+is a new exposure", so a re-opened exposure carries a new `opened_day` and a new
+`fix_by`. The reference agrees: it compares the exposures it expects against the fresh
+`opened_day` of the current interval. So the service reports the fresh `opened_day` and
+the `fix_by` that goes with it. There is no reading to settle here — only one defensible
+answer, and it is the one the document states.
+
+**(b) What the judge computes.** The reference keeps a map of the day a
+(deployment, advisory) pair *first* held and never resets it when the pair closes, so the
+loss it computes keeps the **first** interval's fix-by day for a pair that closes and
+holds again. That is the judge's arithmetic, not the service's, and no response the
+service gives changes it. It is recorded here because it decides what a plan is worth.
+
+**(c) What follows for a plan.** Two consequences, both actionable, both inside rule 3:
+
+- A pair that is closed and holds again is charged the original, earlier fix-by day, so
+  re-opening costs more than a fresh reading of §9 would suggest. Closing an exposure and
+  keeping it closed is worth more than leaving it open; and a plan should not undo its own
+  work in a later day.
+- An upgrade that lands on a version some *other* advisory on the same package covers
+  creates that exposure at once, charged against the same original day. So the version a
+  plan aims at should be one that no advisory on that package covers. That is also the
+  version that closes every open exposure on the package at once, because "an upgrade
+  closes an exposure when the advisory's ranges do not contain the upgrade's version" —
+  one target outside every range closes them all.
+
+Which of the versions that satisfy this the plan should aim at is the builder's choice,
+and it is worth the quarter's loss. The §14 policy picks the *oldest* released version
+newer than the running one that lies outside the ranges of the advisory it is closing; the
+document calls that "a starting point, not a requirement", and §14 itself says "a service
+that plans better than this policy ends the same quarter with a lower one".
+
+This decision is settled before WI-5 (plans) is handed out, and it is handed with it.
