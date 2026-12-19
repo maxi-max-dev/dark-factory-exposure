@@ -34,6 +34,12 @@ def upgrades_of(answer):
     return (answer.json or {}).get("plan", {}).get("upgrades", []) or []
 
 
+def open_exposures(ctx):
+    answer = ctx.ops.get("/exposures")
+    ctx.expect(answer, 200)
+    return (answer.json or {}).get("exposures") or []
+
+
 def two_deployments(ctx):
     """A fleet where both deployments can be patched: libz and liby are released at
     1.0.0 and 2.0.0, and one advisory covers each of them."""
@@ -412,6 +418,34 @@ def risk_is_the_sum(ctx):
     want = 3 * 50 + 5 * 90
     ctx.check(subset(answer.json, {"open_exposures": 2, "risk": want}),
               f"the risk is not {want}: {answer.text[:300]}")
+
+
+@case("101", "the version a plan aims at, and the exposure it would open (an observation)",
+      wi="wi5", kind="INFERRED")
+def plan_target_and_the_exposure_it_opens(ctx):
+    # A1 covers 1.0.0 and is closed by 2.0.0 or by 3.0.0; A2 covers 2.0.0. A target of
+    # 2.0.0 closes A1 and opens A2 on the same day; a target of 3.0.0 closes A1 and
+    # opens nothing. Which one a plan aims at is the service's decision, so this probe
+    # only reports it.
+    ctx.expect(release_version(ctx, "libz", "1.0.0"), 201)
+    ctx.expect(release_version(ctx, "libz", "2.0.0"), 201)
+    ctx.expect(release_version(ctx, "libz", "3.0.0"), 201)
+    ctx.expect(scan(ctx, "d1", packages=[{"package": "libz", "version": "1.0.0"}]), 200)
+    ctx.expect(advisory(ctx, "A1", "libz", introduced="0.0.1", fixed="2.0.0"), 201)
+    ctx.expect(advisory(ctx, "A2", "libz", introduced="2.0.0", fixed="3.0.0"), 201)
+
+    answer = ctx.ops.post("/plans", {"day": 0, "slots": 1}, key=new_key())
+    ctx.expect(answer, 201)
+    upgrades = upgrades_of(answer)
+    target = upgrades[0]["version"] if upgrades else None
+    opens = target is not None and inside_range(target, "2.0.0", "3.0.0")
+    ctx.note(f"the plan upgrades to {target}: it closes A1 and "
+             f"{'opens an exposure to A2 as well' if opens else 'opens no other exposure'}")
+    if target:
+        ctx.expect(scan(ctx, "d1", day=0,
+                        packages=[{"package": "libz", "version": target}]), 200)
+        rows = [(one.get("advisory_id"), one.get("version")) for one in open_exposures(ctx)]
+        ctx.note(f"after the upgrade the open exposures are {rows}")
 
 
 @case("89", "the fix-by day of an exposure is the day it opened plus the severity's time",

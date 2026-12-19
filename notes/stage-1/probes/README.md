@@ -235,6 +235,13 @@ The other WI-1 lines (38-41, 44, 46-50, 126) run against `/health` and
   that case: upgrading to a newer release that does not close the exposure is allowed
   by rule 3. What the probe requires is the other direction: when an allowed upgrade
   would close an open exposure, the plan may not leave it out.
+- **The version a plan aims at is the service's choice.** Rule 3 only asks for a
+  released version newer than the one the deployment runs, and the policy of §14 asks
+  for the *oldest* qualifying one, which the document does not make a requirement. The
+  probes therefore never require a particular target. One observation prints what a
+  plan aimed at and whether carrying it out would open an exposure to another advisory
+  on the same package: a target outside every range of that package closes every open
+  exposure on it at once, and opens nothing new.
 
 ## What the probes do not cover
 
