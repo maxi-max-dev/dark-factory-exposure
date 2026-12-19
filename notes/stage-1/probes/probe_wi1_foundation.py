@@ -386,13 +386,14 @@ def stale_day_is_refused(ctx):
 @case("27", "the highest accepted day rises only with a 200 or a 201", wi="wi1")
 def only_success_raises_the_day(ctx):
     ctx.expect(give_token(ctx, "t1", "a-token", 10), 200)
-    # A request on a higher day that is refused must not move the day.
-    refused = ctx.ops.post("/tokens", {"team_id": "t1", "token": "b-token", "day": 50},
-                            key=new_key())
-    ctx.expect(refused, 422)
+    # A request on a higher day that is refused must not move the day. The token is one
+    # the feed already holds, so the request is refused by the state it needs.
     refused = give_token(ctx, "t1", "feed-token", 50)
     ctx.expect(refused, 409)
     ctx.expect(refused, 409, "token_taken")
+    # A request refused by its body never reaches the day at all.
+    refused = ctx.ops.post("/tokens", {"team_id": "t1", "token": "b-token"}, key=new_key())
+    ctx.expect(refused, 422)
     # Day 20 is still fresh, so day 50 was never accepted.
     answer = give_token(ctx, "t2", "c-token", 20)
     ctx.expect(answer, 200)

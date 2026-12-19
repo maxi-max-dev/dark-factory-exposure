@@ -195,17 +195,18 @@ def other_team_is_not_found_when_changing(ctx):
 @case("60", "POST /tokens is for ops and answers 200 {\"token\": {\"team_id\", \"day\"}}",
       wi="wi1")
 def new_token(ctx):
-    answer = ctx.ops.post("/tokens", {"team_id": "t1", "token": "team-token-t1-2", "day": 12},
-                           key=new_key())
-    ctx.expect(answer, 200)
-    ctx.check(subset(answer.json, {"token": {"team_id": "t1", "day": 12}}),
-              f"the answer is not the one of §5: {answer.text[:300]}")
-    # Only ops may do this.
+    # Only ops may do this. This comes first: giving t1 a new token makes the team's
+    # old token unknown, and an unknown token is a 401, not a 403.
     for client in (ctx.team("t1"), ctx.feed, ctx.scanner):
         answer = client.post("/tokens", {"team_id": "t1", "token": "x", "day": 12},
                              key=new_key())
         ctx.expect(answer, 403)
         ctx.expect(answer, 403, "forbidden")
+    answer = ctx.ops.post("/tokens", {"team_id": "t1", "token": "team-token-t1-2", "day": 12},
+                           key=new_key())
+    ctx.expect(answer, 200)
+    ctx.check(subset(answer.json, {"token": {"team_id": "t1", "day": 12}}),
+              f"the answer is not the one of §5: {answer.text[:300]}")
 
 
 @case("61", "the body names exactly one of role, feed, scanner or team_id", wi="wi1")
