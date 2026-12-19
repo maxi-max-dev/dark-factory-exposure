@@ -55,7 +55,7 @@ WI-1 brings the foundation: the HTTP service, delivery, the day rules, validatio
 four caller roles and the reset. It brings no endpoint that carries a `day` and none that
 needs a token.
 
-So lines 24-28, 42-45, 51-54, 123-125, 127 and 133 have probes but cannot run until
+So lines 24-28, 42, 43, 45, 51-54, 123, 124, 125, 127 and 133 have probes but cannot run until
 WI-2, WI-3 or WI-4 lands an endpoint for them. **The acceptance of WI-1 records them as
 not yet exercisable, not as satisfied and not as failures.** Lines 38-41, 44, 46-50 and
 126 run against `/health` and `POST /_test/reset` alone and are in scope for WI-1.
