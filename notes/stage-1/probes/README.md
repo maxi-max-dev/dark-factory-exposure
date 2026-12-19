@@ -38,6 +38,12 @@ that nothing else is.
 | `probe_wi6_idempotency_export.py` | retries, export and import |
 | `probe_delivery_limits.py` | the Dockerfile, the run, the limits, the restart (needs a docker daemon) |
 
+The delivery probes build the image from the stage folder, start it the way the judges
+do (`-e PORT=<port>`, a published port, `--cpus 2 --memory 3g`), and measure it **from
+inside the service's own container**, so a number describes the service and not the
+port relay in front of it. The burst from the host is reported as well, for the
+record.
+
 The `wi` tag of a probe says which work item brings the endpoint it needs alive. Until
 that work item lands, the probe cannot run: `--wi wi1` runs the probes of WI-1 only.
 
