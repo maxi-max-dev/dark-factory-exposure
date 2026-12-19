@@ -14,8 +14,11 @@ work-item list puts them in WI-3.
 role — none of those lines has a surface a check could be written against. WI-2 is
 untouched, as instructed: no release, advisory, version or range is parsed yet.
 
-**What this costs.** WI-3 keeps the scans and the changes, and finishes `POST /tokens`
-with the `Idempotency-Key` of WI-6.
+**What this costs.** WI-2 carries the retry machinery of §12 — the `Idempotency-Key`
+header and the replay of the first answer — with the first endpoints that need it. WI-3
+keeps the scans and the changes, finishes the rest of `POST /tokens` (the `team_id`
+target, `token_taken`, the rotation) and takes line 112, a key belonging to the caller
+across a token rotation.
 
 ## The token is checked before the endpoint is looked up
 
@@ -55,6 +58,10 @@ example exactly. For the feed or the scanner it is `{"token": {"role": "feed", "
 **Not yet.** `POST /tokens` does not yet refuse a missing `Idempotency-Key`. The lead's
 D9 moved the retry machinery of §12 to WI-2, which brings it with the first endpoints
 that need it; WI-1 leaves the header accepted and ignored.
+
+That is checklist line 111, a MUST line, so the WI-1 state does **not** satisfy it: it
+is an open MUST that WI-2 closes, not a WI-1 failure and not a pass. Nothing may be
+built on top of it past WI-2.
 
 ## A reset body that names a team that is not listed is `422`, not `404`
 
