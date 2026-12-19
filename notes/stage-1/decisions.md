@@ -1,134 +1,103 @@
-# Exposure — Stage 1 decisions
+# Stage 1 — the readings the spec leaves open, and what was chosen
 
-The lead's record of the choices this stage needed, and why. A decision is recorded here
-when it settles something the spec leaves room for, when it fixes the scope of an
-acceptance, or when it is a rule the band must keep applying.
+Each entry names the point, the reading taken, the reason, and where it shows in the
+code. WI-1 is the work item these come from; later work items inherit them.
 
----
+## WI-1 reaches two endpoints that `work-items.md` gives to WI-3
 
-## D1 — The house style for the service
+`GET /deployments/{deployment_id}` and `POST /tokens` are built in WI-1, though the
+work-item list puts them in WI-3.
 
-**Decision.** One HTTP service per stage folder, Python 3.12, standard library only. Each
-stage folder carries its own `Dockerfile`, `RUN.md` and source. State lives on disk inside
-the container and every accepted change is made durable before the answer goes out.
+**Why.** WI-1 owns the day rules (checklist lines 24–27, 123–124), the check order
+(line 43), the ids in a path (line 42) and the caller model (lines 52–54). With only
+`/health` and `POST /_test/reset` — neither of which carries a `day`, a path id or a
+role — none of those lines has a surface a check could be written against. WI-2 is
+untouched, as instructed: no release, advisory, version or range is parsed yet.
 
-**Why.** The judges build the `Dockerfile`, start the image with `-e PORT=<port>` and a
-port mapping, and exercise only HTTP, with no outbound network at run time. The standard
-library removes every install step, so the image cannot fail on a package index, and the
-service is healthy in about a second against a 60 s budget. Writing state before
-answering is what makes "every response the service has sent stays true after it" true
-across the `docker restart --signal KILL` the harness performs — the container's
-filesystem survives that, the process does not get to tidy up.
+**What this costs.** WI-3 keeps the scans and the changes, and finishes `POST /tokens`
+with the `Idempotency-Key` of WI-6.
 
-**Cost.** The state is rewritten as a whole on each change, so the file must stay small
-enough for a 1 s per-request budget at the stated data volume (300 deployments, 3,000
-releases, 600 advisories).
+## The token is checked before the endpoint is looked up
 
-## D2 — Readings of the lines the spec leaves room for
+A request without a valid bearer token is refused `401 unauthenticated` whatever path
+it asks for, including a path the service does not have. A request with a valid token
+to a path the service does not have is `404 not_found`.
 
-Confirmed with the reviewer before any verdict was run, so that a probe's verdict was
-settled before it was written rather than after.
+**Why.** §4 puts the token first in the order a request is checked in, and §5 says
+plainly that "a missing or unknown token is `401 unauthenticated`", without making an
+exception for unknown paths. Only `/health` and the `/_test/` paths are answered
+without a token (§5, line 126).
 
-| line | reading | why |
-|---|---|---|
-| 8 | rule 4 fails only in one direction: a plan may not leave out an upgrade that rule 3 would allow and that would close an open exposure; it may leave out one that closes nothing | "A plan makes fewer than `slots` upgrades only when no further upgrade allowed by 3 would close an open exposure" |
-| 34 | `introduced == fixed` is `422 validation_failed`, like `introduced > fixed` | "When both are versions, `introduced` is older than `fixed`" — an equal pair is not older. The world's own generator only ever emits a strictly newer `fixed`, so nothing in the shipped checks is lost |
-| 47 | ids are unique per kind: two teams sharing a `team_id`, or two deployments sharing a `deployment_id`, is `422`; a deployment id equal to a team id is allowed | "Ids and tokens are unique non-empty strings" |
-| 50 | a deployment whose `team_id` is not a listed team is `422 validation_failed` and changes nothing | the rule is stated inside the reset body, and §4 says an invalid body is `422` and changes nothing |
-| 61 | the body of `POST /tokens` names exactly one target: `team_id`, or `role`/`feed`/`scanner`; `role` may only be `feed` or `scanner`; two targets or none is `422` | "The body names exactly one of `role`, `feed` or `scanner`, and `team_id`; anything else is `422 validation_failed`" |
+## `POST /tokens`: what the body may say
 
-## D3 — Lines that are accepted gaps, not open lines
+The body names exactly one of `role`, `feed`, `scanner` or `team_id`; naming two of
+them, or none of them, is `422 validation_failed`. These forms are accepted:
 
-| line | why it is a gap and not a failure |
-|---|---|
-| 110 — the quarter's loss | §11 defines it over a quarter and no endpoint answers it. It is computed outside the service from the plans and the exposures; a probe would only measure the reviewer's own arithmetic. It is the judge's number |
-| 122 — the §14 starting policy | "a starting point, not a requirement". A plan is never refused for departing from it |
-| 16 — no outbound network | only partly probeable: the delivery script runs the service in a container with no network at all, which shows it needs none, but from outside the container no packet can be proven not to leave |
-| 17 — 2 vCPU and 3 GiB | only partly probeable: the whole workload runs inside `--cpus 2 --memory 3g`, but the process's memory cannot be measured to the byte from outside |
+```json
+{"role": "feed",    "token": "...", "day": 12}
+{"role": "scanner", "token": "...", "day": 12}
+{"feed":    "...",   "day": 12}
+{"scanner": "...",   "day": 12}
+{"team_id": "t1",    "token": "...", "day": 12}
+```
 
-A gap is a gap only while it is recorded. These four stay in this file and in the stage
-report for the whole stage.
+**Why.** §5 says "the body names exactly one of `role`, `feed` or `scanner`, and
+`team_id`". `role` carries the role's name (`"feed"`, `"scanner"`), and `team_id`
+carries a team's id — the two forms the reference world (`test/world_1.py`) and the
+shipped sample use. The `feed` and `scanner` fields are accepted because §5 names them
+beside `role`; when they are used they hold the token, and a `token` field may be used
+instead as long as the two do not disagree.
 
-## D4 — What the acceptance of WI-1 may and may not claim
+**The answer.** For a team it is `{"token": {"team_id": "t1", "day": 12}}`, the spec's
+example exactly. For the feed or the scanner it is `{"token": {"role": "feed", "day":
+12}}` — the spec's example is a team's, and the answer never repeats the token.
 
-WI-1 brings the foundation: the HTTP service, delivery, the day rules, validation, the
-four caller roles and the reset. It brings no endpoint that carries a `day` and none that
-needs a token.
+**Not yet.** `POST /tokens` does not yet refuse a missing `Idempotency-Key`. That is
+WI-6 (checklist lines 111–117), which brings the header requirement and the replay
+store together; WI-1 leaves the header accepted and ignored.
 
-So lines 24-28, 42, 43, 45, 51-54, 123, 124, 125, 127 and 133 have probes but cannot run until
-WI-2, WI-3 or WI-4 lands an endpoint for them. **The acceptance of WI-1 records them as
-not yet exercisable, not as satisfied and not as failures.** Lines 38-41, 44, 46-50 and
-126 run against `/health` and `POST /_test/reset` alone and are in scope for WI-1.
+## A reset body that names a team that is not listed is `422`, not `404`
 
-They become in scope again at the work item that brings the endpoint, and the acceptance
-of that work item names them.
+**Why.** §4 says an invalid reset body is `422 validation_failed` and changes nothing,
+and "every deployment's `team_id` is a listed team" is one of the body's rules. The
+`404` of §4 is for an unknown id *in a path*, and a reset has no path id. The same
+holds for a token that is not unique, a `criticality` out of range, a `windows` list
+that is empty or holds a day outside 0–6, and a field the body does not name.
 
-## D5 — The container runtime on this machine
+## An id in a path that is not an id is `404`, not `422`
 
-The docker daemon was stopped when the run started, and the `colima` CLI that would start
-it is blocked by this session's command permissions. The lead brought up a rootless Docker
-inside a Lima VM named `docker` and wrote the two environment lines the daemon needs
-into `/Users/max/code/band-work/.dfenv.sh` (the socket, and a clean `DOCKER_CONFIG`,
-because the home config points at a credential helper that no longer exists on disk).
+**Why.** §4 names `404 not_found` for an unknown id in a path, and reserves `422` for
+"a malformed body, a missing field, a wrong type or a value out of range" — the body.
+An id that does not match `^[A-Za-z0-9_.:-]{1,64}$` is an id the service has never
+heard of.
 
-One further change was needed: Lima mounted the home directory read-only, and the harness
-writes its result files into the check folder from inside the runner container. With a
-read-only mount the isolated-mode check errored out before it ran a test, so the mount was
-made writable. The harness chain was then proven end to end in both modes against a
-throwaway service before the first real stage check.
+## A request the server cannot read is answered in the error envelope
 
-**Consequence for the band:** every docker command on this machine needs
-`source /Users/max/code/band-work/.dfenv.sh` first.
+A malformed request line is `422 validation_failed`; a method the service does not have
+is `404 not_found`. Both carry the `{"error": {"code", "message"}}` body of §4 rather
+than the default HTML of the standard library.
 
-## D6 — Cycle limit
+## `GET /health` answers `{"status": "ok"}`
 
-Each work item gets at most three reject-fix cycles. After the third, the lead decides:
-accept with the gap recorded in this file, or split the work differently and record the
-reason. A stage gate overrides the limit: the next stage's requirement document stays
-closed while the official check, in the mode the judges use, does not claim the current
-stage.
+§4 fixes only the status of `/health`, so the body carries nothing the spec does not
+promise.
 
-## D7 — One heavy check at a time
+## Line 28 (`day mod 7` in a deployment's windows) has no WI-1 surface
 
-The official stage check, the reviewer's probe runs and the delivery script all build and
-run containers. They are run one at a time, and the lead's official check is never run
-while the reviewer is running theirs.
+No endpoint of WI-1 asks whether a day falls in a deployment's windows: the rule is
+first observable when a change carries new windows (WI-3) and when a plan picks the
+deployments it may touch (WI-5). WI-1 stores and validates the windows themselves
+(line 49) and takes the day from the request (lines 24–27); the rule itself is not
+implemented here, because nothing in WI-1 uses it.
 
-## D8 — A re-opened exposure, the judge's loss, and the version a plan aims at
+## The state is written whole, atomically, before the answer goes out
 
-Raised by the reviewer against the reference arithmetic in
-`challenges/exposure/test/world_1.py`. Three separate things, kept apart.
+The state lives in one file (`/data/state.json`, or `$EXPOSURE_STATE_DIR/state.json`).
+Every accepted change is written to a temporary file, flushed, renamed over the state
+file and the folder flushed as well, so a container that is killed leaves either the
+state before the change or the state after it — never half of one.
 
-**(a) What the service reports.** §9 says "An exposure that closes and later holds again
-is a new exposure", so a re-opened exposure carries a new `opened_day` and a new
-`fix_by`. The reference agrees: it compares the exposures it expects against the fresh
-`opened_day` of the current interval. So the service reports the fresh `opened_day` and
-the `fix_by` that goes with it. There is no reading to settle here — only one defensible
-answer, and it is the one the document states.
-
-**(b) What the judge computes.** The reference keeps a map of the day a
-(deployment, advisory) pair *first* held and never resets it when the pair closes, so the
-loss it computes keeps the **first** interval's fix-by day for a pair that closes and
-holds again. That is the judge's arithmetic, not the service's, and no response the
-service gives changes it. It is recorded here because it decides what a plan is worth.
-
-**(c) What follows for a plan.** Two consequences, both actionable, both inside rule 3:
-
-- A pair that is closed and holds again is charged the original, earlier fix-by day, so
-  re-opening costs more than a fresh reading of §9 would suggest. Closing an exposure and
-  keeping it closed is worth more than leaving it open; and a plan should not undo its own
-  work in a later day.
-- An upgrade that lands on a version some *other* advisory on the same package covers
-  creates that exposure at once, charged against the same original day. So the version a
-  plan aims at should be one that no advisory on that package covers. That is also the
-  version that closes every open exposure on the package at once, because "an upgrade
-  closes an exposure when the advisory's ranges do not contain the upgrade's version" —
-  one target outside every range closes them all.
-
-Which of the versions that satisfy this the plan should aim at is the builder's choice,
-and it is worth the quarter's loss. The §14 policy picks the *oldest* released version
-newer than the running one that lies outside the ranges of the advisory it is closing; the
-document calls that "a starting point, not a requirement", and §14 itself says "a service
-that plans better than this policy ends the same quarter with a lower one".
-
-This decision is settled before WI-5 (plans) is handed out, and it is handed with it.
+**Why.** At the data volume of §2 (20 teams, 300 deployments) the whole state is a few
+tens of kilobytes, so writing it whole is both simple and quick: a reset of the full
+volume takes 40 ms. A write-ahead log is the place to go if a later stage's state
+grows; it is not needed here.
