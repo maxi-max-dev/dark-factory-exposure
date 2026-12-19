@@ -216,14 +216,15 @@ The other WI-1 lines (38-41, 44, 46-50, 126) run against `/health` and
 - **Line 61 — the body of `POST /tokens` names exactly one target.** The target is one
   of `role`, `feed`, `scanner` or `team_id`; two targets or none is `422`. The example
   of §5 (`team_id`, `token`, `day`) is the team, and `role` with the value `feed` or
-  `scanner` is the two other callers. The document does not say what the `feed` and
-  `scanner` fields may hold, so the probe for them is an observation, not a verdict.
+  `scanner` is the two other callers: any other value of `role` is `422`, since a
+  token for a caller that does not exist has no meaning. The document does not say what
+  the `feed` and `scanner` fields may hold, so the probe for them is an observation,
+  not a verdict.
 - **Line 47 — the ids are unique per kind.** A deployment id that repeats a team id is
   allowed by this reading; two teams or two deployments with the same id are not. The
   probe for the first is an observation.
-- **Line 34 — `introduced` equal to `fixed` is refused**, because the document says
-  `introduced` is *older* than `fixed`. `introduced` newer than `fixed` is a MUST
-  failure; the equal case is an observation.
+- **Line 34 — `introduced` must be older than `fixed`.** Both the newer and the equal
+  case are `422 validation_failed`.
 - **Line 8 — a plan may make fewer upgrades than slots whenever no allowed upgrade
   would close an open exposure.** The probe does not require the plan to be empty in
   that case: upgrading to a newer release that does not close the exposure is allowed

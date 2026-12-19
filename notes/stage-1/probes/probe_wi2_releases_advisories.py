@@ -116,12 +116,12 @@ def introduced_must_be_older(ctx):
     ctx.expect_envelope(answer)
 
 
-@case("34", "introduced equal to fixed is refused (reading: older means strictly older)",
-      wi="wi2", kind="INFERRED")
+@case("34", "introduced equal to fixed is refused: introduced must be older than fixed",
+      wi="wi2")
 def introduced_equal_to_fixed(ctx):
     answer = publish(ctx, advisory_id="A1", ranges=[{"introduced": "1.0.0", "fixed": "1.0.0"}])
-    ctx.note(f"an advisory with introduced == fixed answered {answer.status} "
-             f"{answer.text[:160]}")
+    ctx.expect(answer, 422)
+    ctx.expect_envelope(answer)
 
 
 # --------------------------------------------------------------------------- §6 releases

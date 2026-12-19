@@ -210,13 +210,19 @@ def token_body_names_one_target(ctx):
     answer = ctx.ops.post("/tokens", {"team_id": "t1", "token": "team-token-a", "day": 0},
                            key=new_key())
     ctx.expect(answer, 200)
-    # A role gets a new token.
+    # A role gets a new token. The value of role names the caller and is one of the two
+    # service callers.
     answer = ctx.ops.post("/tokens", {"role": "feed", "token": "feed-token-b", "day": 0},
                            key=new_key())
     ctx.expect(answer, 200)
     answer = ctx.ops.post("/tokens", {"role": "scanner", "token": "scanner-token-b", "day": 0},
                            key=new_key())
     ctx.expect(answer, 200)
+    for value in ("team", "ops", "FEED", ""):
+        answer = ctx.ops.post("/tokens", {"role": value, "token": "x", "day": 0},
+                               key=new_key())
+        ctx.expect(answer, 422)
+        ctx.expect_envelope(answer)
     # Two targets at once is not allowed.
     answer = ctx.ops.post("/tokens", {"team_id": "t1", "role": "feed", "token": "x", "day": 0},
                            key=new_key())
