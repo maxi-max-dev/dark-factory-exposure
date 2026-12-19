@@ -171,3 +171,37 @@ the rotation — and adds the scans and the changes.
 **Lesson worth keeping.** A work item is not just a slice of the endpoint list; it is a
 slice of the *rules*. §12 is a rule about seven endpoints, so it cannot be separated from
 the endpoints it constrains and left behind.
+
+## D10 — How a measurement must be taken on this machine
+
+Found by the builder while checking WI-1, and it governs every number the band reports
+from here on.
+
+The container runtime is a rootless Docker inside a Lima VM. A port published by a
+container is reached from the host through Lima's userspace TCP relay. The relay is fine
+for one request at a time — a read answers in about 6 ms — but it collapses under
+concurrency: a burst of 50 requests from the host takes 1.9-4.4 s, and a plain
+`python -m http.server` behind the same published port takes 2.7-7.6 s. The service under
+test is the *faster* of the two. The same burst inside the VM takes 0.10 s.
+
+So a measurement taken from the host of this machine measures the relay as much as the
+service, and it will report a concurrency failure for any service at all. Three rules
+follow, and they are the band's until the run ends:
+
+1. **The official stage check runs in isolated mode**, where the suite runs inside a
+   container on the same internal docker network as the service. No published port is
+   involved, so no relay is crossed. This is also the mode the judges use, so the number
+   the stage gate reports is the number the judges will see.
+2. **The reviewer's probes that measure timing or concurrency run from inside that same
+   network** — a container attached to the service's network, running the probe file.
+   Measuring from the host measures the relay.
+3. **A number measured from the host is reported as what it is.** The builder's own
+   numbers — 50 requests in flight in 0.10 s inside the container runtime, the first
+   healthy answer after 0.27 s, the reset answered in 40 ms at the §2 data volume, 14 MiB
+   of the 3 GiB allowed — are the ones that describe the service. The host-side burst
+   numbers describe this machine's relay and are reported as such, not as a property of
+   the service.
+
+The same relay is why the published port is worth being careful with when the reviewer's
+suite and the lead's official check both want a container at once: one heavy check at a
+time, and the relay's cost is paid once.
