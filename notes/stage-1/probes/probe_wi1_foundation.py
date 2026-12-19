@@ -423,7 +423,7 @@ def refusals_do_not_raise_the_day(ctx):
     ctx.check(subset(answer.json, {"token": {"day": 11}}), f"the day moved: {answer.text[:200]}")
 
 
-@case("125", "endpoints outside the seven need no Idempotency-Key", wi="wi1")
+@case("125", "endpoints outside the seven need no Idempotency-Key", wi="wi2")
 def no_key_needed_outside_the_seven(ctx):
     ctx.expect(ctx.ops.get("/health"), 200)
     ctx.expect(ctx.ops.get("/deployments/d1"), 200)

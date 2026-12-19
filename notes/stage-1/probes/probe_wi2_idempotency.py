@@ -24,6 +24,45 @@ def client_for(ctx, role):
     return {"feed": ctx.feed, "scanner": ctx.scanner, "ops": ctx.ops}[role]
 
 
+@case("113, 114", "a refusal before the key is consulted is not remembered", wi="wi2")
+def a_refusal_before_the_key_is_not_remembered(ctx):
+    """§4 checks the body before the key, so a refusal there leaves nothing under the
+    key and the key is free for the next request."""
+    key = new_key()
+    first = ctx.feed.post("/releases", {"package": "libz"}, key=key)
+    ctx.expect(first, 422)
+    ctx.expect_envelope(first)
+    # The same key with a body that is valid is a new request, not a reuse.
+    second = ctx.feed.post("/releases", {"package": "libz", "version": "1.0.0", "day": 0},
+                            key=key)
+    ctx.expect(second, 201)
+
+
+@case("113", "the same body in another key order, or with other spacing, is the same body",
+      wi="wi2")
+def the_same_body_in_another_order(ctx):
+    key = new_key()
+    first = ctx.feed.post("/releases", {"package": "libz", "version": "1.0.0", "day": 0},
+                          key=key)
+    ctx.expect(first, 201)
+    # The keys in another order: the same body, so the first answer again. A fresh
+    # request would be refused, because the release exists.
+    again = ctx.feed.post("/releases", {"day": 0, "version": "1.0.0", "package": "libz"},
+                           key=key)
+    ctx.expect(again, 201)
+    ctx.check(again.text == first.text,
+              f"the second answer is not the first one: {first.text[:200]} vs "
+              f"{again.text[:200]}")
+    # The same body with other spacing: still the same body.
+    spaced = ctx.feed.post_raw("/releases",
+                               b'{"package": "libz",  "version": "1.0.0", "day": 0}',
+                               key=key)
+    ctx.expect(spaced, 201)
+    ctx.check(spaced.text == first.text,
+              f"the third answer is not the first one: {first.text[:200]} vs "
+              f"{spaced.text[:200]}")
+
+
 @case("111", "the seven endpoints need an Idempotency-Key of 1 to 200 characters", wi="wi2")
 def idempotency_key_required(ctx):
     for path, body, role in SEVEN:

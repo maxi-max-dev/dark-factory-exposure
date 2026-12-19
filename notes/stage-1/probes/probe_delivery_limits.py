@@ -302,6 +302,66 @@ def survives_a_kill(service):
           "the new token does not work after the kill")
 
 
+@probe("19, 21", "50 concurrent writes against a state at the §2 volume")
+def write_path_at_volume(service):
+    """The write path, measured at the state size WI-1 can reach.
+
+    The service writes its whole state on every change, so the cost of a change grows
+    with the state. This is the number to watch as the work items add state.
+    """
+    teams, deployments = 20, 300
+    body = {
+        "teams": [{"team_id": f"t{index}", "token": f"team-token-t{index}"}
+                  for index in range(teams)],
+        "deployments": [{"deployment_id": f"d{index:03}",
+                         "team_id": f"t{index % teams}",
+                         "criticality": (index % 5) + 1,
+                         "windows": list(range((index % 7) + 1))}
+                        for index in range(deployments)],
+        "feed_token": "feed-token", "scanner_token": "scanner-token",
+        "ops_token": "ops-token",
+    }
+    ops = Client(f"http://127.0.0.1:{service.host_port}", token=FLEET["ops_token"])
+    answer = ops.request("POST", "/_test/reset", body=body, timeout=10.0)
+    check(answer.status == 204, f"the reset answered {answer.status}")
+
+    import http.client
+    import threading
+    out = []
+    lock = threading.Lock()
+
+    def one(index):
+        started = time.monotonic()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", service.host_port, timeout=10)
+            conn.request("POST", "/tokens",
+                         body=json.dumps({"team_id": "t1", "token": f"tok-{index}", "day": 1}),
+                         headers={"Content-Type": "application/json",
+                                  "Authorization": f"Bearer {FLEET['ops_token']}"})
+            answer = conn.getresponse()
+            answer.read()
+            conn.close()
+            res = (answer.status, time.monotonic() - started)
+        except Exception as exc:                     # noqa: BLE001
+            res = (str(exc), time.monotonic() - started)
+        with lock:
+            out.append(res)
+
+    threads = [threading.Thread(target=one, args=(index,)) for index in range(50)]
+    began = time.monotonic()
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    times = sorted(t for _, t in out)
+    total = time.monotonic() - began
+    check(not [s for s, _ in out if s != 200], f"a write in flight answered "
+                                              f"{[s for s, _ in out if s != 200][:3]}")
+    check(times[-1] < 1.0, f"the slowest of 50 writes took {times[-1]:.3f} s")
+    return (f"50 writes against {teams} teams and {deployments} deployments: "
+            f"{total:.3f} s, the slowest {times[-1]:.3f} s")
+
+
 @probe("20", "the service takes the data volume of §2 that WI-1 can reach")
 def reset_volume(service):
     """20 teams and 300 deployments, and a read of every one of them."""
@@ -445,6 +505,8 @@ def main() -> int:
                             "the service answers in a container without a network")[1])
         step("22, 23", lambda: (survives_a_kill(service),
                                 "the state survived a kill with no chance to shut down")[1])
+        step("19, 21", lambda: f"the write path at the state size WI-1 reaches: "
+                     f"{write_path_at_volume(service)}")
         step("20", lambda: f"the data volume WI-1 reaches: {reset_volume(service)}")
         step("20", lambda: f"the data volume: {data_volume(service, heavy=args.heavy)}")
     finally:
