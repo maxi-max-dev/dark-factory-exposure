@@ -270,3 +270,51 @@ identity* — its role, or its team — and never by the token string, because "
 keeps its keys when it gets a new token" and the token is exactly what changes. A key
 therefore still belongs to the caller after the token is rotated, and the old token's
 request is found under the same caller.
+
+## D12 — The durable store becomes an append-only log, in WI-2
+
+Raised by the builder with measurements behind it, and it is a lead decision because it
+changes the shape of the storage layer and where it is done.
+
+**The measurement.** At WI-1's state size — a few kilobytes — 50 concurrent writes took
+0.061 s, which is sixteen times inside the 1 s budget. At the volume of §2 *plus* the
+replay store WI-2 adds (20 teams, 300 deployments of 30 packages, 3,000 releases, 600
+advisories, 5,000 keyed responses) the state is 1.9 MB, of which 8-10 ms is
+`json.dumps` of the whole state and 1 ms is the write and its fsync. The store's lock
+serialises the writes, so 50 concurrent writes come to about 0.47 s — inside the budget,
+but with a factor of two of headroom instead of a factor of sixteen. And the state keeps
+growing: every request adds a keyed response, and §2 bounds the *data* volume, not the
+number of requests.
+
+**The decision.** The append-only log goes in **WI-2**, not WI-6. The reasoning is
+ordering, not preference:
+
+- The whole-state rewrite is O(state) per change when it only needs to be O(change), and
+  the state it rewrites grows with the number of requests the service has served. A design
+  whose write cost grows without bound is a latent failure against §2's 1 s limit, and §2
+  does not bound the request count.
+- WI-2 is the first work item with high-volume writes — 3,000 releases and the replay
+  store — so it is the cheapest place to change the storage layer. Every later work item
+  then inherits the log, instead of WI-6 having to convert a working store underneath
+  endpoints that WI-3 to WI-5 already built on it.
+- The builder measured the problem before raising it, measured the alternative, and put
+  the choice to the lead rather than making it alone. That is the factory working.
+
+**The boundaries, so it does not sprawl.**
+
+1. The log is the durable record and the state is its fold. Each accepted change appends
+   a record; the record is flushed and fsynced **before** the answer goes out.
+2. On start the service folds the log to rebuild its state.
+3. `POST /_test/reset` starts a new log.
+4. The in-memory state is unchanged — what changes is how it is made durable.
+5. **Compaction and the export format stay with WI-6**, where §13's state transfer and
+   §2's durability live. An append is O(change) whatever the log's length, so the budget
+   is safe without compaction; WI-2 must not build it.
+6. The durability rule is unchanged and must be proved: every response the service has
+   sent stays true after the kill, and a replay after the restart answers with the first
+   answer.
+
+**What WI-2 must measure and report.** 50 concurrent writes at the §2 data volume, from
+inside the container, against the log — and the number has to show headroom, not sit at
+0.47 s. If the builder judges this too large to carry inside WI-2, it says so and the lead
+splits WI-2, rather than half doing it.
