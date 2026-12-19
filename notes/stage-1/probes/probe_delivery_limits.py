@@ -180,18 +180,29 @@ def concurrency(service):
     code, out = run(["docker", "exec", service.name, "python3", "-c", BURST,
                      str(service.port), "50"], check=False)
     check(code == 0, f"the burst inside the container failed: {out[:300]}")
-    lines = [line for line in out.splitlines() if line.strip().startswith("{")]
-    check(lines, f"the burst inside the container printed nothing: {out[:300]}")
-    inside = json.loads(lines[-1])
+    inside = None
+    for line in out.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            found = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(found, dict) and "over_one_second" in found:
+            inside = found
+    check(inside is not None,
+          f"the burst inside the container printed no answer: {out[:300]}")
     check(not inside["bad"], f"requests in flight answered {inside['bad'][:3]}")
-    check(inside["over_one_second"] == 0,
-          f"{inside['over_one_second']} of 50 requests took over 1 s: median "
-          f"{inside['median']:.3f} s, p90 {inside['p90']:.3f} s, slowest "
-          f"{inside['slowest']:.3f} s")
+    over = int(inside["over_one_second"])
+    check(over == 0,
+          f"{over} of 50 requests took over 1 s: median "
+          f"{float(inside['median']):.3f} s, p90 {float(inside['p90']):.3f} s, slowest "
+          f"{float(inside['slowest']):.3f} s")
     # The same burst from the host, for the record: it crosses the port relay.
     host = burst_from_the_host(service.host_port, 50)
-    return (f"inside the container: 50 in {inside['total']:.3f} s, slowest "
-            f"{inside['slowest']:.3f} s; from the host: 50 in {host['total']:.3f} s, "
+    return (f"inside the container: 50 in {float(inside['total']):.3f} s, slowest "
+            f"{float(inside['slowest']):.3f} s; from the host: 50 in {host['total']:.3f} s, "
             f"slowest {host['slowest']:.3f} s")
 
 
@@ -428,7 +439,7 @@ def main() -> int:
         print(f"PASS 15   the container starts with -e PORT={port} and a port mapping")
 
         step("18", lambda: f"the first healthy answer came after {healthy_in_time(service):.2f} s")
-        step("19", lambda: f"50 requests in flight, the slowest took {concurrency(service):.3f} s")
+        step("19", lambda: f"50 requests in flight: {concurrency(service)}")
         step("21", lambda: f"a request took {request_time(service):.3f} s")
         step("16", lambda: (no_outbound_network(),
                             "the service answers in a container without a network")[1])
