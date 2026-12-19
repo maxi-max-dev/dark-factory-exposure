@@ -172,36 +172,41 @@ the rotation — and adds the scans and the changes.
 slice of the *rules*. §12 is a rule about seven endpoints, so it cannot be separated from
 the endpoints it constrains and left behind.
 
-## D10 — How a measurement must be taken on this machine
+## D10 — How a measurement must be taken on this machine (revised: the first version was wrong)
 
-Found by the builder while checking WI-1, and it governs every number the band reports
-from here on.
+**What this section first said, and why it was wrong.** The builder found that a
+50-request burst from the host took 1.9-4.4 s, and I recorded the conclusion that this
+machine's Lima relay collapses under concurrency, so the number described the machine and
+not the service. I accepted that conclusion without testing it, and wrote it down as
+settled. The reviewer tested it, with controls, and the conclusion is wrong.
 
-The container runtime is a rootless Docker inside a Lima VM. A port published by a
-container is reached from the host through Lima's userspace TCP relay. The relay is fine
-for one request at a time — a read answers in about 6 ms — but it collapses under
-concurrency: a burst of 50 requests from the host takes 1.9-4.4 s, and a plain
-`python -m http.server` behind the same published port takes 2.7-7.6 s. The service under
-test is the *faster* of the two. The same burst inside the VM takes 0.10 s.
+Through the *same* published port, from the *same* host, with the *same* client: a
+threaded control server with a listen backlog of 256 answers the burst in 0.024 s; a
+scratch copy of this service with only the backlog set before the socket is created
+answers it in ≤ 0.046 s; the unfixed service takes 1.9-4.4 s with 27-35 of 50 requests
+over 1 s. Inside the container, with no relay in the path at all, the unfixed service
+still shows the 1 s tail. The `python -m http.server` figure (2.7-7.6 s) is a
+single-threaded server, so its fifty requests were serialised — it measured the server,
+not the relay. The symptom was the service's, the cause was the service's, and the fix
+belongs in the service.
 
-So a measurement taken from the host of this machine measures the relay as much as the
-service, and it will report a concurrency failure for any service at all. Three rules
-follow, and they are the band's until the run ends:
+**The lesson, which is the point of recording it.** An environment explanation for a
+symptom is a hypothesis until something isolates it. The reviewer's method is the one to
+copy: change one thing and compare through the same path — a control server with the
+suspected knob turned up, and a copy of the service with only that knob turned up. I
+skipped that step and let a plausible story stand in for a measurement, and a real
+defect was about to be reported as a property of the machine.
 
-1. **The official stage check runs in isolated mode**, where the suite runs inside a
-   container on the same internal docker network as the service. No published port is
-   involved, so no relay is crossed. This is also the mode the judges use, so the number
-   the stage gate reports is the number the judges will see.
-2. **The reviewer's probes that measure timing or concurrency run from inside that same
-   network** — a container attached to the service's network, running the probe file.
-   Measuring from the host measures the relay.
-3. **A number measured from the host is reported as what it is.** The builder's own
-   numbers — 50 requests in flight in 0.10 s inside the container runtime, the first
-   healthy answer after 0.27 s, the reset answered in 40 ms at the §2 data volume, 14 MiB
-   of the 3 GiB allowed — are the ones that describe the service. The host-side burst
-   numbers describe this machine's relay and are reported as such, not as a property of
-   the service.
+**What still stands.**
 
-The same relay is why the published port is worth being careful with when the reviewer's
-suite and the lead's official check both want a container at once: one heavy check at a
-time, and the relay's cost is paid once.
+1. The official stage check runs in isolated mode, where the suite runs inside a
+   container on the same internal docker network as the service. That is the judges'
+   arrangement, and no published port is in the path.
+2. The probes that measure timing or concurrency run from inside that same network, so
+   the measurement is of the service and of nothing else. This is now good practice
+   rather than a remedy for a fault we misattributed.
+3. **A number is reported with what produced it**: the command, the path, the client,
+   the container or network it was measured in, and how many runs. A number without
+   those is not evidence, and neither is a number with only a story attached to it.
+
+**The defect this exposed** is the WI-1 rejection on line 19, and it is recorded there.
