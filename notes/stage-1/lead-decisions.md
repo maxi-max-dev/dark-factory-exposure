@@ -210,3 +210,35 @@ defect was about to be reported as a property of the machine.
    those is not evidence, and neither is a number with only a story attached to it.
 
 **The defect this exposed** is the WI-1 rejection on line 19, and it is recorded there.
+
+## WI-1 — accepted
+
+**Accepted at `6cab8ef8251bec32ab07c5057dd4a2c6927f459a`**, on the reviewer's own
+verdict. The head `ea018d9` adds only `stage-1/RUN.md`'s from-source section, with
+identical service code, so the verdict covers the tree that is on the branch now; the
+record names both so that the acceptance and the reviewer's report point at one tree.
+
+**What the reviewer ran.** `docker build -t exposure-stage-1 ./stage-1`; the container
+started with `-e PORT` and a published port under `--cpus 2 --memory 3g`; the WI-1
+subset of its probes — 34 probes, 0 failed, 2 observations; and the delivery script —
+9 pass, 0 fail, three runs in a row.
+
+**Lines verified.** 38-41, 44-50, 126, and — through the two endpoints WI-1 reached —
+10, 24-27, 42, 43, 52-54, 59-65, 123-125; plus the delivery lines 14-16, 18, 19, 20
+(the part WI-1 reaches), 21-23.
+
+**Line 19 failed once, and the fix is in.** Reject-fix cycle 1 of 3. The evidence was a
+1 s tail on 9 of 50 requests *inside* the container, and the cause was the listen
+backlog: `request_queue_size` was assigned after the constructor had already bound and
+listened, so the queue stayed at five. The fix moved it to a class attribute set before
+the socket exists. The reviewer's verification went past the probe, which is what made
+it convincing: 50 concurrent reads take the state lock and finish in 0.010 s, and 50
+concurrent writes, each of which fsyncs the state file under that same lock, finish in
+0.061 s — so the lock and the fsync are not a second problem behind the backlog.
+
+**Open, neither passed nor failed:** line 111 — `POST /tokens` does not yet refuse a
+missing `Idempotency-Key`. WI-2 closes it, and it is the first thing WI-2 does.
+
+**Deferred** to the work item that brings the endpoint: line 28 and the rest — 30 (the
+plan half), 33, 35, 36, 37, 43 (the scan half), 51, 55-58, 66-86, 87-110, 111-121,
+127, 128, 129-136.
