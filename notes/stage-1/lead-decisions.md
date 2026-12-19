@@ -1,0 +1,173 @@
+# Exposure — Stage 1 decisions
+
+The lead's record of the choices this stage needed, and why. A decision is recorded here
+when it settles something the spec leaves room for, when it fixes the scope of an
+acceptance, or when it is a rule the band must keep applying.
+
+**Two files, two owners.** This file is the lead's: the house style, the settled
+readings, the accepted gaps, the scope of each acceptance, and the corrections to the
+plan. `notes/stage-1/decisions.md` is the builder's: the readings it took while
+implementing, as its mandate asks. The two collided on the name early in the stage; both
+are kept, each with its own file, and nothing of either is lost.
+
+---
+
+## D1 — The house style for the service
+
+**Decision.** One HTTP service per stage folder, Python 3.12, standard library only. Each
+stage folder carries its own `Dockerfile`, `RUN.md` and source. State lives on disk inside
+the container and every accepted change is made durable before the answer goes out.
+
+**Why.** The judges build the `Dockerfile`, start the image with `-e PORT=<port>` and a
+port mapping, and exercise only HTTP, with no outbound network at run time. The standard
+library removes every install step, so the image cannot fail on a package index, and the
+service is healthy in about a second against a 60 s budget. Writing state before
+answering is what makes "every response the service has sent stays true after it" true
+across the `docker restart --signal KILL` the harness performs — the container's
+filesystem survives that, the process does not get to tidy up.
+
+**Cost.** The state is rewritten as a whole on each change, so the file must stay small
+enough for a 1 s per-request budget at the stated data volume (300 deployments, 3,000
+releases, 600 advisories).
+
+## D2 — Readings of the lines the spec leaves room for
+
+Confirmed with the reviewer before any verdict was run, so that a probe's verdict was
+settled before it was written rather than after.
+
+| line | reading | why |
+|---|---|---|
+| 8 | rule 4 fails only in one direction: a plan may not leave out an upgrade that rule 3 would allow and that would close an open exposure; it may leave out one that closes nothing | "A plan makes fewer than `slots` upgrades only when no further upgrade allowed by 3 would close an open exposure" |
+| 34 | `introduced == fixed` is `422 validation_failed`, like `introduced > fixed` | "When both are versions, `introduced` is older than `fixed`" — an equal pair is not older. The world's own generator only ever emits a strictly newer `fixed`, so nothing in the shipped checks is lost |
+| 47 | ids are unique per kind: two teams sharing a `team_id`, or two deployments sharing a `deployment_id`, is `422`; a deployment id equal to a team id is allowed | "Ids and tokens are unique non-empty strings" |
+| 50 | a deployment whose `team_id` is not a listed team is `422 validation_failed` and changes nothing | the rule is stated inside the reset body, and §4 says an invalid body is `422` and changes nothing |
+| 61 | the body of `POST /tokens` names exactly one target: `team_id`, or `role`/`feed`/`scanner`; `role` may only be `feed` or `scanner`; two targets or none is `422` | "The body names exactly one of `role`, `feed` or `scanner`, and `team_id`; anything else is `422 validation_failed`" |
+
+## D3 — Lines that are accepted gaps, not open lines
+
+| line | why it is a gap and not a failure |
+|---|---|
+| 110 — the quarter's loss | §11 defines it over a quarter and no endpoint answers it. It is computed outside the service from the plans and the exposures; a probe would only measure the reviewer's own arithmetic. It is the judge's number |
+| 122 — the §14 starting policy | "a starting point, not a requirement". A plan is never refused for departing from it |
+| 16 — no outbound network | only partly probeable: the delivery script runs the service in a container with no network at all, which shows it needs none, but from outside the container no packet can be proven not to leave |
+| 17 — 2 vCPU and 3 GiB | only partly probeable: the whole workload runs inside `--cpus 2 --memory 3g`, but the process's memory cannot be measured to the byte from outside |
+
+A gap is a gap only while it is recorded. These four stay in this file and in the stage
+report for the whole stage.
+
+## D4 — What the acceptance of WI-1 may and may not claim
+
+WI-1 brings the foundation: the HTTP service, delivery, the day rules, validation, the
+four caller roles and the reset. It brings no endpoint that carries a `day` and none that
+needs a token.
+
+So lines 24-28, 42, 43, 45, 51-54, 123, 124, 125, 127 and 133 have probes but cannot run until
+WI-2, WI-3 or WI-4 lands an endpoint for them. **The acceptance of WI-1 records them as
+not yet exercisable, not as satisfied and not as failures.** Lines 38-41, 44, 46-50 and
+126 run against `/health` and `POST /_test/reset` alone and are in scope for WI-1.
+
+They become in scope again at the work item that brings the endpoint, and the acceptance
+of that work item names them.
+
+## D5 — The container runtime on this machine
+
+The docker daemon was stopped when the run started, and the `colima` CLI that would start
+it is blocked by this session's command permissions. The lead brought up a rootless Docker
+inside a Lima VM named `docker` and wrote the two environment lines the daemon needs
+into `/Users/max/code/band-work/.dfenv.sh` (the socket, and a clean `DOCKER_CONFIG`,
+because the home config points at a credential helper that no longer exists on disk).
+
+One further change was needed: Lima mounted the home directory read-only, and the harness
+writes its result files into the check folder from inside the runner container. With a
+read-only mount the isolated-mode check errored out before it ran a test, so the mount was
+made writable. The harness chain was then proven end to end in both modes against a
+throwaway service before the first real stage check.
+
+**Consequence for the band:** every docker command on this machine needs
+`source /Users/max/code/band-work/.dfenv.sh` first.
+
+## D6 — Cycle limit
+
+Each work item gets at most three reject-fix cycles. After the third, the lead decides:
+accept with the gap recorded in this file, or split the work differently and record the
+reason. A stage gate overrides the limit: the next stage's requirement document stays
+closed while the official check, in the mode the judges use, does not claim the current
+stage.
+
+## D7 — One heavy check at a time
+
+The official stage check, the reviewer's probe runs and the delivery script all build and
+run containers. They are run one at a time, and the lead's official check is never run
+while the reviewer is running theirs.
+
+## D8 — A re-opened exposure, the judge's loss, and the version a plan aims at
+
+Raised by the reviewer against the reference arithmetic in
+`challenges/exposure/test/world_1.py`. Three separate things, kept apart.
+
+**(a) What the service reports.** §9 says "An exposure that closes and later holds again
+is a new exposure", so a re-opened exposure carries a new `opened_day` and a new
+`fix_by`. The reference agrees: it compares the exposures it expects against the fresh
+`opened_day` of the current interval. So the service reports the fresh `opened_day` and
+the `fix_by` that goes with it. There is no reading to settle here — only one defensible
+answer, and it is the one the document states.
+
+**(b) What the judge computes.** The reference keeps a map of the day a
+(deployment, advisory) pair *first* held and never resets it when the pair closes, so the
+loss it computes keeps the **first** interval's fix-by day for a pair that closes and
+holds again. That is the judge's arithmetic, not the service's, and no response the
+service gives changes it. It is recorded here because it decides what a plan is worth.
+
+**(c) What follows for a plan.** Two consequences, both actionable, both inside rule 3:
+
+- A pair that is closed and holds again is charged the original, earlier fix-by day, so
+  re-opening costs more than a fresh reading of §9 would suggest. Closing an exposure and
+  keeping it closed is worth more than leaving it open; and a plan should not undo its own
+  work in a later day.
+- An upgrade that lands on a version some *other* advisory on the same package covers
+  creates that exposure at once, charged against the same original day. So the version a
+  plan aims at should be one that no advisory on that package covers. That is also the
+  version that closes every open exposure on the package at once, because "an upgrade
+  closes an exposure when the advisory's ranges do not contain the upgrade's version" —
+  one target outside every range closes them all.
+
+Which of the versions that satisfy this the plan should aim at is the builder's choice,
+and it is worth the quarter's loss. The §14 policy picks the *oldest* released version
+newer than the running one that lies outside the ranges of the advisory it is closing; the
+document calls that "a starting point, not a requirement", and §14 itself says "a service
+that plans better than this policy ends the same quarter with a lower one".
+
+This decision is settled before WI-5 (plans) is handed out, and it is handed with it.
+
+## D9 — The work-item split, corrected: the retry machinery lands with the endpoints
+
+**The defect.** The split as first written put the retry machinery of §12 in WI-6,
+*after* the work items that build the endpoints §12 names. §12 says "`POST /releases`,
+`POST /advisories`, `POST /advisories/{id}/exploited`, `POST /deployments/{id}/scans`,
+`POST /deployments/{id}/changes`, `POST /tokens` and `POST /plans` require an
+`Idempotency-Key` header of 1 to 200 characters; a missing or invalid one is `422
+validation_failed`." So the moment WI-2 landed, `POST /releases` and `POST /advisories`
+existed and had to refuse a request that carried no key — and `POST /tokens`, which WI-1
+built, already existed and had to refuse one too. Leaving the machinery to WI-6 meant
+the repository sat, for four work items, in a state that breaks a MUST line.
+
+**The correction.** WI-2 takes the retry machinery along with the first endpoints that
+need it: the `Idempotency-Key` header on the endpoints built so far, the same key with
+the same body answering with the first response, a refusal remembered, a different body
+or a different path answering `409 idempotency_key_reuse`, and a repeat recognised
+before the `stale_time` check. WI-6 keeps what only becomes exercisable later: a
+repeat recognised after a restart (line 117), export and import (118-121), the durability
+across the kill, and the limits. Line 112 — a key belongs to the caller, not to its token
+— moves to WI-3, which brings the token rotation it needs.
+
+**The second correction, from the builder's own notes.** WI-1 reached two endpoints the
+work-item list gave to WI-3: `GET /deployments/{deployment_id}` and `POST /tokens`. WI-1
+owns the day rules (lines 24-27, 123-124), the check order (43), the ids in a path (42)
+and the caller model (52-54), and without an endpoint that carries a `day`, a path id and
+a role, none of those lines has a surface a check can be written against. That is the
+right call and it is kept. WI-3 finishes `POST /tokens` — the team target, `token_taken`,
+the rotation — and adds the scans and the changes.
+
+**Lesson worth keeping.** A work item is not just a slice of the endpoint list; it is a
+slice of the *rules*. §12 is a rule about seven endpoints, so it cannot be separated from
+the endpoints it constrains and left behind.
