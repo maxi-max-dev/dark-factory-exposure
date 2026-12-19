@@ -26,6 +26,20 @@ To publish on another port, map it and keep `PORT` in step with it:
 docker run --rm -p 9090:9090 -e PORT=9090 exposure-stage-1
 ```
 
+## Running it from source
+
+The service is the package `exposure/`, so it starts with `python3 -m exposure` from
+this folder. `PORT` is the port it answers on and `EXPOSURE_STATE_DIR` is where it keeps
+the state:
+
+```sh
+EXPOSURE_STATE_DIR=/tmp/exposure PORT=8231 python3 -m exposure
+```
+
+It needs nothing installed and nothing fetched: Python 3.12 and the standard library
+are enough. The same two variables work in the container, where `PORT` comes from the
+environment and the state lives in `/data`.
+
 ## Where the state is kept
 
 The state lives in `/data/state.json` inside the container. Every accepted change is
