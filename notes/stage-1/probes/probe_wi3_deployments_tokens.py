@@ -169,27 +169,31 @@ def ops_may(ctx):
                              key=new_key()), 200)
 
 
-@case("59", "another team's deployment is 404 not_found to a team, not 403", wi="wi3")
+@case("59", "another team's deployment is 404 not_found to a team, not 403", wi="wi1")
 def other_team_is_not_found(ctx):
     answer = ctx.team("t1").get("/deployments/d2")
     ctx.expect(answer, 404)
     ctx.expect_envelope(answer)
     ctx.expect(answer, 404, "not_found")
+    # Its own deployment is fine.
+    ctx.expect(ctx.team("t1").get("/deployments/d1"), 200)
+
+
+@case("59", "another team's deployment is 404 to a team that asks to change it", wi="wi3")
+def other_team_is_not_found_when_changing(ctx):
     answer = ctx.team("t1").post("/deployments/d2/scans", {"day": 0, "packages": []},
                                  key=new_key())
     ctx.expect(answer, 404)
     answer = ctx.team("t1").post("/deployments/d2/changes", {"day": 0, "criticality": 2},
                                  key=new_key())
     ctx.expect(answer, 404)
-    # Its own deployment is fine.
-    ctx.expect(ctx.team("t1").get("/deployments/d1"), 200)
 
 
 # --------------------------------------------------------------------------- §5 tokens
 
 
 @case("60", "POST /tokens is for ops and answers 200 {\"token\": {\"team_id\", \"day\"}}",
-      wi="wi3")
+      wi="wi1")
 def new_token(ctx):
     answer = ctx.ops.post("/tokens", {"team_id": "t1", "token": "team-token-t1-2", "day": 12},
                            key=new_key())
@@ -204,7 +208,7 @@ def new_token(ctx):
         ctx.expect(answer, 403, "forbidden")
 
 
-@case("61", "the body names exactly one of role, feed, scanner or team_id", wi="wi3")
+@case("61", "the body names exactly one of role, feed, scanner or team_id", wi="wi1")
 def token_body_names_one_target(ctx):
     # The example of §5: a team gets a new token.
     answer = ctx.ops.post("/tokens", {"team_id": "t1", "token": "team-token-a", "day": 0},
@@ -240,7 +244,7 @@ def token_body_names_one_target(ctx):
 
 
 @case("61", "the feed and scanner fields are read as a target (value read by the service)",
-      wi="wi3", kind="INFERRED")
+      wi="wi1", kind="INFERRED")
 def token_body_feed_and_scanner_fields(ctx):
     answer = ctx.ops.post("/tokens", {"feed": True, "token": "feed-token-c", "day": 0},
                            key=new_key())
@@ -250,7 +254,7 @@ def token_body_feed_and_scanner_fields(ctx):
     ctx.note(f"a body with 'scanner': true answered {answer.status} {answer.text[:160]}")
 
 
-@case("62", "an unknown team is 404 not_found", wi="wi3")
+@case("62", "an unknown team is 404 not_found", wi="wi1")
 def unknown_team(ctx):
     answer = ctx.ops.post("/tokens", {"team_id": "ghost", "token": "x", "day": 0},
                            key=new_key())
@@ -259,7 +263,7 @@ def unknown_team(ctx):
     ctx.expect(answer, 404, "not_found")
 
 
-@case("63", "a token that any caller holds or has held is 409 token_taken", wi="wi3")
+@case("63", "a token that any caller holds or has held is 409 token_taken", wi="wi1")
 def token_taken(ctx):
     answer = ctx.ops.post("/tokens", {"team_id": "t1", "token": "feed-token", "day": 0},
                            key=new_key())
@@ -275,8 +279,25 @@ def token_taken(ctx):
     ctx.expect(answer, 409, "token_taken")
 
 
-@case("64", "the old token stops working and the new one acts as that caller", wi="wi3")
+@case("64", "the old token stops working and the new one acts as that caller", wi="wi1")
 def token_rotates(ctx):
+    ctx.expect(ctx.ops.post("/tokens", {"team_id": "t1", "token": "team-token-t1-2",
+                                        "day": 0}, key=new_key()), 200)
+    # The old token is unknown now.
+    answer = ctx.team("t1").get("/deployments/d1")
+    ctx.expect(answer, 401)
+    ctx.expect(answer, 401, "unauthenticated")
+    # The new one acts as that caller.
+    fresh = ctx.ops.request("GET", "/deployments/d1",
+                             headers={"Authorization": "Bearer team-token-t1-2"})
+    ctx.expect(fresh, 200)
+    ctx.check(subset(fresh.json, {"deployment": {"deployment_id": "d1", "team_id": "t1"}}),
+              f"the deployment was not echoed: {fresh.text[:300]}")
+
+
+@case("64", "the feed's old token stops working and the new one acts as the feed",
+      wi="wi3")
+def the_feed_token_rotates(ctx):
     ctx.expect(ctx.ops.post("/tokens", {"role": "feed", "token": "feed-token-new", "day": 0},
                              key=new_key()), 200)
     answer = ctx.feed.post("/releases", {"package": "libz", "version": "1.0.0", "day": 0},
@@ -289,7 +310,7 @@ def token_rotates(ctx):
     ctx.expect(fresh, 201)
 
 
-@case("65", "the answer does not repeat the token", wi="wi3")
+@case("65", "the answer does not repeat the token", wi="wi1")
 def token_is_not_repeated(ctx):
     answer = ctx.ops.post("/tokens", {"team_id": "t1", "token": "a-secret-token", "day": 3},
                            key=new_key())
@@ -564,3 +585,26 @@ def scan_order_does_not_matter(ctx):
     two = ctx.ops.get("/deployments/d1").json
     ctx.check(one["deployment"]["packages"] == two["deployment"]["packages"],
               f"the order of the scan changed the answer: {one} vs {two}")
+
+
+@case("112", "a key belongs to the caller, not to its token", wi="wi3")
+def keys_belong_to_the_caller(ctx):
+    key = new_key()
+    body = {"package": "libz", "version": "1.0.0", "day": 0}
+    first = ctx.feed.post("/releases", body, key=key)
+    ctx.expect(first, 201)
+    # The feed gets a new token.
+    ctx.expect(ctx.ops.post("/tokens", {"role": "feed", "token": "feed-token-2", "day": 0},
+                             key=new_key()), 200)
+    # The new token of the same caller still knows the key: the answer is the first one.
+    again = ctx.ops.request("POST", "/releases", body=body,
+                             headers={"Authorization": "Bearer feed-token-2"}, key=key)
+    ctx.expect(again, 201)
+    ctx.check(again.text == first.text,
+              f"the answer is not the first one: {first.text[:200]} vs {again.text[:200]}")
+    # Another caller does not share the key.
+    other = ctx.ops.post("/releases", {"package": "liby", "version": "1.0.0", "day": 0},
+                          key=key)
+    ctx.expect(other, 201)
+
+

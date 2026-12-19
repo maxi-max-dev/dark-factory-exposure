@@ -84,7 +84,7 @@ def reset_answers_204(ctx):
               f"a 204 carried a body: {answer.text[:200]}")
 
 
-@case("45", "an invalid reset body is 422 and changes nothing", wi="wi3")
+@case("45", "an invalid reset body is 422 and changes nothing", wi="wi1")
 def invalid_reset_changes_nothing(ctx):
     ctx.reset()
     broken = dict(FLEET)
@@ -230,8 +230,16 @@ def reset_clears_everything(ctx):
               f"a scan survived the reset: {answer.text[:300]}")
 
 
-@case("42", "an unknown id in a path is 404 not_found", wi="wi3")
+@case("42", "an unknown id in a path is 404 not_found", wi="wi1")
 def unknown_id_in_path(ctx):
+    answer = ctx.ops.get("/deployments/ghost")
+    ctx.expect(answer, 404)
+    ctx.expect_envelope(answer)
+    ctx.expect(answer, 404, "not_found")
+
+
+@case("42", "an unknown id in the path of a request that changes state is 404", wi="wi3")
+def unknown_id_in_a_mutating_path(ctx):
     answer = ctx.scanner.post("/deployments/ghost/scans",
                                {"day": 0, "packages": []}, key=new_key())
     ctx.expect(answer, 404)
@@ -239,17 +247,18 @@ def unknown_id_in_path(ctx):
     ctx.expect(answer, 404, "not_found")
 
 
-@case("52", "every endpoint except /health and /_test/ needs a bearer token", wi="wi3")
+@case("52", "every endpoint except /health and /_test/ needs a bearer token", wi="wi1")
 def endpoints_need_a_token(ctx):
-    anonymous = ctx.ops.request("GET", "/deployments/d1", headers={"Authorization": ""})
-    ctx.expect(anonymous, 401)
-    stranger = ctx.ops.request("GET", "/deployments/d1", headers={"Authorization": "Bearer nope"})
-    ctx.expect(stranger, 401)
-    # The token itself is enough; the header shape matters.
+    for path in ("/deployments/d1", "/tokens"):
+        anonymous = ctx.ops.request("GET", path, headers={"Authorization": ""})
+        ctx.expect(anonymous, 401)
+        stranger = ctx.ops.request("GET", path, headers={"Authorization": "Bearer nope"})
+        ctx.expect(stranger, 401)
+    # The token itself is enough.
     ctx.expect(ctx.ops.get("/deployments/d1"), 200)
 
 
-@case("53", "a missing or unknown token is 401 unauthenticated", wi="wi3")
+@case("53", "a missing or unknown token is 401 unauthenticated", wi="wi1")
 def missing_or_unknown_token(ctx):
     no_header = ctx.ops.request("GET", "/deployments/d1",
                                 headers={"Authorization": ""})
@@ -262,22 +271,34 @@ def missing_or_unknown_token(ctx):
     ctx.expect(unknown, 401)
     ctx.expect(unknown, 401, "unauthenticated")
 
-    no_header = ctx.ops.request("POST", "/_test/reset", body=FLEET,
-                                 headers={"Authorization": ""})
-    ctx.expect(no_header, 401)
+    # A header that is not a bearer token is no token either.
+    other = ctx.ops.request("GET", "/deployments/d1",
+                            headers={"Authorization": "Basic feed-token"})
+    ctx.expect(other, 401)
+    ctx.expect(other, 401, "unauthenticated")
+
+    # A state-changing endpoint answers the same way without a token.
+    answer = ctx.ops.request("POST", "/tokens",
+                              body={"team_id": "t1", "token": "x", "day": 0},
+                              headers={"Authorization": ""})
+    ctx.expect(answer, 401)
+    ctx.expect(answer, 401, "unauthenticated")
 
 
-@case("54", "a known token that may not make the call is 403 forbidden", wi="wi3")
+@case("54", "a known token that may not make the call is 403 forbidden", wi="wi1")
 def known_token_wrong_role(ctx):
-    answer = ctx.team("t1").post("/deployments/d1/scans",
-                                 {"day": 0, "packages": []}, key=new_key())
+    # A team may not give tokens.
+    answer = ctx.team("t1").post("/tokens", {"team_id": "t1", "token": "x", "day": 0},
+                                 key=new_key())
     ctx.expect(answer, 403)
     ctx.expect_envelope(answer)
     ctx.expect(answer, 403, "forbidden")
 
-    answer = ctx.feed.get("/summary")
-    ctx.expect(answer, 403)
-    ctx.expect(answer, 403, "forbidden")
+    # The feed and the scanner may not read a deployment.
+    for client in (ctx.feed, ctx.scanner):
+        answer = client.get("/deployments/d1")
+        ctx.expect(answer, 403)
+        ctx.expect(answer, 403, "forbidden")
 
 
 @case("126", "/health and the /_test/ endpoints answer without a token, and a token does "
@@ -297,127 +318,123 @@ def health_and_test_endpoints_ignore_tokens(ctx):
 
 
 # --------------------------------------------------------------------------- §3 days
+#
+# WI-1 has one endpoint that changes state and carries a day: POST /tokens. It is
+# enough to exercise the day rules, so the probes below use it and run at WI-1.
 
 
-@case("10", "days are integers and the arithmetic is exact", wi="wi2")
+def give_token(ctx, team_id, token, day, client=None):
+    """POST /tokens as ops: a new token for a team."""
+    client = client or ctx.ops
+    return client.post("/tokens", {"team_id": team_id, "token": token, "day": day},
+                        key=new_key())
+
+
+@case("10", "days are integers and the arithmetic is exact", wi="wi1")
 def days_are_integers(ctx):
     for bad in (-1, 1.5, "1", True, None):
-        answer = ctx.feed.post("/releases",
-                                {"package": "libz", "version": "1.0.0", "day": bad},
-                                key=new_key())
+        answer = ctx.ops.post("/tokens", {"team_id": "t1", "token": "a-token", "day": bad},
+                               key=new_key())
         ctx.expect(answer, 422)
+        ctx.expect_envelope(answer)
     # A large day is an exact integer, not a float that lost its precision.
-    answer = ctx.feed.post("/releases", {"package": "libz", "version": "1.0.0",
-                                         "day": 9007199254740991}, key=new_key())
-    ctx.expect(answer, 201)
-    answer = ctx.ops.get("/summary")
+    answer = give_token(ctx, "t1", "a-token", 9007199254740991)
     ctx.expect(answer, 200)
-    ctx.check(subset(answer.json, {"day": 9007199254740991}),
-              f"the day was not kept exactly: {answer.text[:200]}")
+    # One less is stale, so the day was kept exactly.
+    answer = give_token(ctx, "t2", "b-token", 9007199254740990)
+    ctx.expect(answer, 409)
+    ctx.expect(answer, 409, "stale_time")
 
 
-@case("24", "every request that changes state carries day", wi="wi2")
+@case("24", "every request that changes state carries day", wi="wi1")
 def state_changes_need_a_day(ctx):
-    answer = ctx.feed.post("/releases", {"package": "libz", "version": "1.0.0"}, key=new_key())
+    answer = ctx.ops.post("/tokens", {"team_id": "t1", "token": "a-token"}, key=new_key())
     ctx.expect(answer, 422)
-    answer = ctx.ops.post("/plans", {"slots": 1}, key=new_key())
-    ctx.expect(answer, 422)
-    answer = ctx.scanner.post("/deployments/d1/scans", {"packages": []}, key=new_key())
-    ctx.expect(answer, 422)
+    ctx.expect_envelope(answer)
 
 
-@case("25", "the day comes from the request, never from the clock", wi="wi2")
+@case("25", "the day comes from the request, never from the clock", wi="wi1")
 def day_comes_from_the_request(ctx):
-    answer = ctx.feed.post("/releases", {"package": "libz", "version": "1.0.0", "day": 100},
-                            key=new_key())
-    ctx.expect(answer, 201)
-    answer = ctx.ops.get("/summary")
+    answer = give_token(ctx, "t1", "a-token", 100)
     ctx.expect(answer, 200)
-    ctx.check(subset(answer.json, {"day": 100}),
-              f"the service did not take the day from the request: {answer.text[:200]}")
+    ctx.check(subset(answer.json, {"token": {"day": 100}}),
+              f"the day was not echoed: {answer.text[:200]}")
+    # The service now holds the day 100, so a day below it is stale. The wall clock is
+    # far above that, so the day cannot have come from it.
+    answer = give_token(ctx, "t2", "b-token", 99)
+    ctx.expect(answer, 409)
+    ctx.expect(answer, 409, "stale_time")
 
 
 @case("26", "a day below the highest accepted day is 409 stale_time and changes nothing",
-      wi="wi2")
+      wi="wi1")
 def stale_day_is_refused(ctx):
-    ctx.expect(ctx.feed.post("/releases", {"package": "libz", "version": "1.0.0", "day": 10},
-                              key=new_key()), 201)
-    answer = ctx.feed.post("/releases", {"package": "libz", "version": "1.1.0", "day": 9},
-                            key=new_key())
+    ctx.expect(give_token(ctx, "t1", "a-token", 10), 200)
+    answer = give_token(ctx, "t1", "b-token", 9)
     ctx.expect(answer, 409)
     ctx.expect_envelope(answer)
     ctx.expect(answer, 409, "stale_time")
-    # Nothing changed: the release was not made and the day did not move.
-    answer = ctx.ops.get("/summary")
+    # Nothing changed: the team's token is the one it was given on day 10.
+    answer = ctx.ops.request("GET", "/deployments/d1",
+                              headers={"Authorization": "Bearer a-token"})
     ctx.expect(answer, 200)
-    ctx.check(subset(answer.json, {"day": 10}),
-              f"a refused request moved the day: {answer.text[:200]}")
-    answer = ctx.feed.post("/releases", {"package": "libz", "version": "1.1.0", "day": 10},
-                            key=new_key())
-    ctx.expect(answer, 201)
+    answer = ctx.ops.request("GET", "/deployments/d1",
+                              headers={"Authorization": "Bearer b-token"})
+    ctx.expect(answer, 401)
 
 
-@case("27", "the highest accepted day rises only with a 200 or a 201", wi="wi2")
+@case("27", "the highest accepted day rises only with a 200 or a 201", wi="wi1")
 def only_success_raises_the_day(ctx):
-    ctx.expect(ctx.feed.post("/releases", {"package": "libz", "version": "1.0.0", "day": 10},
-                              key=new_key()), 201)
+    ctx.expect(give_token(ctx, "t1", "a-token", 10), 200)
     # A request on a higher day that is refused must not move the day.
-    refused = ctx.feed.post("/releases", {"package": "libz", "version": "not-a-version",
-                                           "day": 50}, key=new_key())
+    refused = ctx.ops.post("/tokens", {"team_id": "t1", "token": "b-token", "day": 50},
+                            key=new_key())
     ctx.expect(refused, 422)
-    refused = ctx.feed.post("/releases", {"package": "libz", "version": "1.0.0", "day": 50},
-                             key=new_key())
-    ctx.expect(refused, 409)          # already released: the release of 1.0.0 is refused
+    refused = give_token(ctx, "t1", "feed-token", 50)
+    ctx.expect(refused, 409)
+    ctx.expect(refused, 409, "token_taken")
     # Day 20 is still fresh, so day 50 was never accepted.
-    answer = ctx.feed.post("/releases", {"package": "libz", "version": "1.2.0", "day": 20},
-                            key=new_key())
-    ctx.expect(answer, 201)
-    ctx.check(subset(ctx.ops.get("/summary").json, {"day": 20}),
-              "the day did not stop at 20")
+    answer = give_token(ctx, "t2", "c-token", 20)
+    ctx.expect(answer, 200)
+    ctx.check(subset(answer.json, {"token": {"day": 20}}), f"the day moved: {answer.text[:200]}")
 
 
-@case("123", "a day equal to the highest accepted day is accepted", wi="wi2")
+@case("123", "a day equal to the highest accepted day is accepted", wi="wi1")
 def equal_day_is_accepted(ctx):
-    ctx.expect(ctx.feed.post("/releases", {"package": "libz", "version": "1.0.0", "day": 10},
-                              key=new_key()), 201)
-    answer = ctx.feed.post("/releases", {"package": "libz", "version": "1.1.0", "day": 10},
-                            key=new_key())
-    ctx.expect(answer, 201)
-    answer = ctx.ops.get("/summary")
+    ctx.expect(give_token(ctx, "t1", "a-token", 10), 200)
+    answer = give_token(ctx, "t2", "b-token", 10)
     ctx.expect(answer, 200)
-    ctx.check(subset(answer.json, {"day": 10}), f"the day moved: {answer.text[:200]}")
+    ctx.check(subset(answer.json, {"token": {"day": 10}}), f"the day moved: {answer.text[:200]}")
 
 
-@case("124", "a refused request does not raise the highest accepted day", wi="wi2")
+@case("124", "a refused request does not raise the highest accepted day", wi="wi1")
 def refusals_do_not_raise_the_day(ctx):
-    ctx.expect(ctx.feed.post("/releases", {"package": "libz", "version": "1.0.0", "day": 10},
-                              key=new_key()), 201)
-    for body, path, client in (
-        ({"package": "libz", "version": "1.0.0", "day": 40}, "/releases", ctx.feed),   # 409
-        ({"package": "libz", "version": "x", "day": 41}, "/releases", ctx.feed),         # 422
-        ({"package": "libz", "version": "1.1.0", "day": 9}, "/releases", ctx.feed),      # 409 stale
-    ):
-        answer = client.post(path, body, key=new_key())
-        ctx.check(answer.status >= 400,
-                  f"the request was supposed to be refused, it answered {answer.status}")
-    answer = ctx.ops.get("/summary")
+    ctx.expect(give_token(ctx, "t1", "a-token", 10), 200)
+    refused = ctx.ops.post("/tokens", {"team_id": "t1", "token": "b-token"}, key=new_key())
+    ctx.check(refused.status == 422, f"the request answered {refused.status}")
+    refused = give_token(ctx, "t1", "feed-token", 40)
+    ctx.check(refused.status == 409, f"the request answered {refused.status}")
+    refused = give_token(ctx, "t1", "c-token", 9)
+    ctx.check(refused.status == 409, f"the request answered {refused.status}")
+    # The day 11 is still fresh, so no refusal raised the day.
+    answer = give_token(ctx, "t2", "d-token", 11)
     ctx.expect(answer, 200)
-    ctx.check(subset(answer.json, {"day": 10}),
-              f"a refused request raised the day: {answer.text[:200]}")
-    answer = ctx.feed.post("/releases", {"package": "libz", "version": "1.1.0", "day": 11},
-                            key=new_key())
-    ctx.expect(answer, 201)
+    ctx.check(subset(answer.json, {"token": {"day": 11}}), f"the day moved: {answer.text[:200]}")
 
 
-@case("125", "endpoints outside the seven need no Idempotency-Key", wi="wi3")
+@case("125", "endpoints outside the seven need no Idempotency-Key", wi="wi1")
 def no_key_needed_outside_the_seven(ctx):
     ctx.expect(ctx.ops.get("/health"), 200)
     ctx.expect(ctx.ops.get("/deployments/d1"), 200)
+    ctx.expect(ctx.ops.post("/_test/reset", body=FLEET), 204)
+
+
+@case("125", "the read endpoints that come later need no Idempotency-Key either", wi="wi6")
+def no_key_needed_on_the_read_endpoints(ctx):
     ctx.expect(ctx.ops.get("/exposures"), 200)
     ctx.expect(ctx.ops.get("/summary"), 200)
     ctx.expect(ctx.ops.get("/advisories/A1"), 404)
     ctx.expect(ctx.ops.get("/_test/export"), 200)
-    ctx.expect(ctx.ops.post("/_test/reset", body=FLEET), 204)
 
 
 @case("127", "the error codes are exactly the ones the spec names", wi="wi6")
@@ -479,6 +496,48 @@ def error_codes_are_exact(ctx):
         ctx.check(code in seen, f"the code {code!r} was never seen; seen: {sorted(seen)}")
         ctx.check(seen[code] == status,
                   f"the code {code!r} came with HTTP {seen[code]}, expected {status}")
+
+
+@case("43", "the checks happen in the order: token, permission, path ids, body, key, "
+            "stale_time, state", wi="wi1")
+def checks_happen_in_order_at_wi1(ctx):
+    # 1. the token comes first
+    answer = ctx.ops.request("GET", "/deployments/d1", headers={"Authorization": ""})
+    ctx.expect(answer, 401)
+    ctx.expect(answer, 401, "unauthenticated")
+    answer = ctx.ops.request("POST", "/tokens",
+                              body={"team_id": "t1", "token": "x", "day": 0},
+                              headers={"Authorization": "Bearer nope"})
+    ctx.expect(answer, 401)
+    ctx.expect(answer, 401, "unauthenticated")
+
+    # 2. what the caller may do comes before the ids in the path
+    answer = ctx.feed.get("/deployments/ghost")
+    ctx.expect(answer, 403)
+    ctx.expect(answer, 403, "forbidden")
+
+    # 3. the ids in the path come before the body
+    answer = ctx.ops.get("/deployments/ghost")
+    ctx.expect(answer, 404)
+    ctx.expect(answer, 404, "not_found")
+
+    # 4. the body comes before the day and before the state
+    answer = ctx.ops.post_raw("/tokens", b"{not json", key=new_key())
+    ctx.expect(answer, 422)
+    ctx.expect(answer, 422, "validation_failed")
+
+    # 5. the day comes before the state
+    ctx.expect(give_token(ctx, "t1", "a-token", 5), 200)
+    answer = ctx.ops.post("/tokens", {"team_id": "ghost", "token": "x", "day": 4},
+                           key=new_key())
+    ctx.expect(answer, 409)
+    ctx.expect(answer, 409, "stale_time")
+
+    # 6. the state the request needs comes last
+    answer = ctx.ops.post("/tokens", {"team_id": "ghost", "token": "x", "day": 5},
+                           key=new_key())
+    ctx.expect(answer, 404)
+    ctx.expect(answer, 404, "not_found")
 
 
 @case("43", "the checks happen in the order: token, permission, path ids, body, key, "

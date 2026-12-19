@@ -26,6 +26,7 @@ import probe_lib  # noqa: E402
 MODULES = [
     "probe_wi1_foundation",
     "probe_wi2_releases_advisories",
+    "probe_wi2_idempotency",
     "probe_wi3_deployments_tokens",
     "probe_wi4_exposures",
     "probe_wi5_plans_summary",
