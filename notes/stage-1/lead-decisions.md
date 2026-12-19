@@ -4,6 +4,12 @@ The lead's record of the choices this stage needed, and why. A decision is recor
 when it settles something the spec leaves room for, when it fixes the scope of an
 acceptance, or when it is a rule the band must keep applying.
 
+**Two files, two owners.** This file is the lead's: the house style, the settled
+readings, the accepted gaps, the scope of each acceptance, and the corrections to the
+plan. `notes/stage-1/decisions.md` is the builder's: the readings it took while
+implementing, as its mandate asks. The two collided on the name early in the stage; both
+are kept, each with its own file, and nothing of either is lost.
+
 ---
 
 ## D1 — The house style for the service
@@ -132,3 +138,36 @@ document calls that "a starting point, not a requirement", and §14 itself says 
 that plans better than this policy ends the same quarter with a lower one".
 
 This decision is settled before WI-5 (plans) is handed out, and it is handed with it.
+
+## D9 — The work-item split, corrected: the retry machinery lands with the endpoints
+
+**The defect.** The split as first written put the retry machinery of §12 in WI-6,
+*after* the work items that build the endpoints §12 names. §12 says "`POST /releases`,
+`POST /advisories`, `POST /advisories/{id}/exploited`, `POST /deployments/{id}/scans`,
+`POST /deployments/{id}/changes`, `POST /tokens` and `POST /plans` require an
+`Idempotency-Key` header of 1 to 200 characters; a missing or invalid one is `422
+validation_failed`." So the moment WI-2 landed, `POST /releases` and `POST /advisories`
+existed and had to refuse a request that carried no key — and `POST /tokens`, which WI-1
+built, already existed and had to refuse one too. Leaving the machinery to WI-6 meant
+the repository sat, for four work items, in a state that breaks a MUST line.
+
+**The correction.** WI-2 takes the retry machinery along with the first endpoints that
+need it: the `Idempotency-Key` header on the endpoints built so far, the same key with
+the same body answering with the first response, a refusal remembered, a different body
+or a different path answering `409 idempotency_key_reuse`, and a repeat recognised
+before the `stale_time` check. WI-6 keeps what only becomes exercisable later: a
+repeat recognised after a restart (line 117), export and import (118-121), the durability
+across the kill, and the limits. Line 112 — a key belongs to the caller, not to its token
+— moves to WI-3, which brings the token rotation it needs.
+
+**The second correction, from the builder's own notes.** WI-1 reached two endpoints the
+work-item list gave to WI-3: `GET /deployments/{deployment_id}` and `POST /tokens`. WI-1
+owns the day rules (lines 24-27, 123-124), the check order (43), the ids in a path (42)
+and the caller model (52-54), and without an endpoint that carries a `day`, a path id and
+a role, none of those lines has a surface a check can be written against. That is the
+right call and it is kept. WI-3 finishes `POST /tokens` — the team target, `token_taken`,
+the rotation — and adds the scans and the changes.
+
+**Lesson worth keeping.** A work item is not just a slice of the endpoint list; it is a
+slice of the *rules*. §12 is a rule about seven endpoints, so it cannot be separated from
+the endpoints it constrains and left behind.
