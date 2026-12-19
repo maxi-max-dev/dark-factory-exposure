@@ -242,3 +242,31 @@ missing `Idempotency-Key`. WI-2 closes it, and it is the first thing WI-2 does.
 **Deferred** to the work item that brings the endpoint: line 28 and the rest — 30 (the
 plan half), 33, 35, 36, 37, 43 (the scan half), 51, 55-58, 66-86, 87-110, 111-121,
 127, 128, 129-136.
+
+## D11 — The retry machinery: three readings §12 leaves open
+
+Settled before WI-2 goes out, so the builder implements one thing and the reviewer's
+probes assert one thing.
+
+**What is remembered.** §4 gives the order a request is checked in: "the token, what the
+caller may do, the ids in the path, the body, a repeated key (§12), `stale_time` (§3),
+then the state the request needs." So a refusal at the token check, the permission
+check, the path-id check or the body check happens *before* the key is consulted, and
+those responses are not remembered. Everything from the repeated-key check onwards is:
+the replay itself, a `409 stale_time`, and the state refusals — `already_released`,
+`already_exists`, `already_exploited`, `unknown_release`, `token_taken`,
+`already_planned`. "That includes a first response that was a refusal" is satisfied by
+the second group; a `422` from a malformed body never reaches the key at all.
+
+**What counts as the same body.** The spec does not distinguish a byte-identical body
+from the same body canonically. The reading taken: the same body by canonical JSON, so
+that a retry which re-serialises the same object matches even if the keys come out in a
+different order. The two readings differ only in that case, and nothing in the document
+turns on it; canonical is the more forgiving of the two, and "the same body" means the
+same request content.
+
+**How a key is scoped to a caller.** The store is keyed by the caller's *stable
+identity* — its role, or its team — and never by the token string, because "a caller
+keeps its keys when it gets a new token" and the token is exactly what changes. A key
+therefore still belongs to the caller after the token is rotated, and the old token's
+request is found under the same caller.
