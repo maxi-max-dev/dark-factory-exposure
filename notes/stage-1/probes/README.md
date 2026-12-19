@@ -19,6 +19,11 @@ deployments `d1` and `d2`), so the probes do not depend on each other. The exit 
 1 when a MUST probe fails. A probe marked `INFERRED` is an observation, not a verdict:
 it prints what the service answered and never fails the run.
 
+A response may carry more than the document names — the reference simulator in
+`challenges/exposure/test/world_1.py` compares only the fields it names. The probes
+follow that: they check that the named fields are there and carry the right value, not
+that nothing else is.
+
 ## The files
 
 | file | what it holds |

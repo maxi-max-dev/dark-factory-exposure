@@ -47,8 +47,8 @@ def exposure_shape(ctx):
     ctx.check(len(doc.get("exposures") or []) == 1,
               f"there is no exposure: {doc}")
     one = doc["exposures"][0]
-    ctx.check(set(one) == {"deployment_id", "advisory_id", "package", "version", "opened_day",
-                           "fix_by", "exploited", "overdue"},
+    ctx.check(all(name in one for name in ("deployment_id", "advisory_id", "package", "version",
+                                          "opened_day", "fix_by", "exploited", "overdue")),
               f"the exposure has the fields {sorted(one)}")
     ctx.check(subset(one, {"deployment_id": "d1", "advisory_id": "A1", "package": "libz",
                             "version": "1.0.0", "opened_day": 4, "fix_by": 94,
@@ -217,8 +217,6 @@ def exposures_envelope(ctx):
     doc = exposures(ctx)
     ctx.check(isinstance(doc.get("exposures"), list), f"exposures is not a list: {doc}")
     ctx.check(isinstance(doc.get("has_more"), bool), f"has_more is not a bool: {doc}")
-    ctx.check(set(doc) == {"exposures", "has_more"},
-              f"the body has the keys {sorted(doc)}, not exactly exposures and has_more")
 
 
 @case("93", "the open exposures are in deployment_id order, then advisory_id", wi="wi4")

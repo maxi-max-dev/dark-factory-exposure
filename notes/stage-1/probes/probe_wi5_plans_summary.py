@@ -288,8 +288,8 @@ def summary_shape(ctx):
     answer = ctx.ops.get("/summary")
     ctx.expect(answer, 200)
     doc = answer.json or {}
-    ctx.check(set(doc) == {"day", "open_exposures", "overdue", "exploited_open", "risk"},
-              f"the summary has the keys {sorted(doc)}")
+    for name in ("day", "open_exposures", "overdue", "exploited_open", "risk"):
+        ctx.check(name in doc, f"the summary has the keys {sorted(doc)}, not a {name!r}")
 
 
 @case("105", "the weight of an open exposure is criticality x severity x the factors",

@@ -183,16 +183,20 @@ class Context:
                 f"expected error code {code!r}, got {resp.error_code()!r}: {resp.text[:300]}")
 
     def expect_envelope(self, resp: Response):
-        """Assert the error envelope of §4: {"error": {"code", "message"}}."""
+        """Assert the error envelope of §4: {"error": {"code", "message"}}.
+
+        The service may carry more than the document names, so the check is that the
+        envelope is there and that `code` and `message` are strings.
+        """
         doc = resp.json
         self.check(isinstance(doc, dict), f"the body is not a JSON object: {resp.text[:200]}")
-        self.check(set(doc) == {"error"},
-                   f"the body has keys {sorted(doc)}, not exactly ['error']: {resp.text[:200]}")
+        self.check("error" in doc,
+                   f"the body has the keys {sorted(doc)}, not an 'error': {resp.text[:200]}")
         err = doc["error"]
         self.check(isinstance(err, dict), f"'error' is not an object: {resp.text[:200]}")
-        self.check(set(err) == {"code", "message"},
-                   f"'error' has keys {sorted(err)}, not exactly ['code', 'message']: "
-                   f"{resp.text[:200]}")
+        for name in ("code", "message"):
+            self.check(name in err,
+                       f"'error' has the keys {sorted(err)}, not a {name!r}: {resp.text[:200]}")
         self.check(isinstance(err["code"], str) and err["code"] != "",
                    f"'code' is not a non-empty string: {resp.text[:200]}")
         self.check(isinstance(err["message"], str),
