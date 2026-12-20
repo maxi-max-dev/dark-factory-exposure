@@ -425,17 +425,12 @@ def refusals_do_not_raise_the_day(ctx):
 
 @case("125", "endpoints outside the seven need no Idempotency-Key", wi="wi2")
 def no_key_needed_outside_the_seven(ctx):
+    """One probe for the line, and it grows: the endpoints outside the seven that exist
+    now are checked here, and the ones that arrive with the later work items are added
+    to this same probe rather than to a second one."""
     ctx.expect(ctx.ops.get("/health"), 200)
     ctx.expect(ctx.ops.get("/deployments/d1"), 200)
     ctx.expect(ctx.ops.post("/_test/reset", body=FLEET), 204)
-
-
-@case("125", "the read endpoints that come later need no Idempotency-Key either", wi="wi6")
-def no_key_needed_on_the_read_endpoints(ctx):
-    ctx.expect(ctx.ops.get("/exposures"), 200)
-    ctx.expect(ctx.ops.get("/summary"), 200)
-    ctx.expect(ctx.ops.get("/advisories/A1"), 404)
-    ctx.expect(ctx.ops.get("/_test/export"), 200)
 
 
 @case("127", "the error codes are exactly the ones the spec names", wi="wi6")

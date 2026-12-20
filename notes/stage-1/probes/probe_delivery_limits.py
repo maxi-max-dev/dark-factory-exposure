@@ -50,11 +50,12 @@ def free_port():
 class Service:
     """The service in a container, the way the judges start it."""
 
-    def __init__(self, port, host_port, extra=(), name=CONTAINER):
+    def __init__(self, port, host_port, extra=(), name=CONTAINER, state_dir="/data"):
         self.port = port
         self.host_port = host_port
         self.extra = list(extra)
         self.name = name
+        self.state_dir = state_dir
         self.client = Client(f"http://127.0.0.1:{host_port}", timeout=1.0)
 
     def start(self):
@@ -206,7 +207,7 @@ def concurrency(service):
             f"slowest {host['slowest']:.3f} s")
 
 
-def burst_from_the_host(port, count):
+def burst_from_the_host(port, count, method="GET", path="/health"):
     """The same burst from the host, through the published port."""
     import http.client
     import threading
@@ -216,8 +217,16 @@ def burst_from_the_host(port, count):
     def one(index):
         started = time.monotonic()
         try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-            conn.request("GET", "/health")
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            if method == "GET":
+                conn.request("GET", path)
+            else:
+                conn.request("POST", path,
+                             body=json.dumps({"team_id": "t1", "token": f"host-{index}",
+                                              "day": 1}),
+                             headers={"Content-Type": "application/json",
+                                      "Authorization": f"Bearer {FLEET['ops_token']}",
+                                      "Idempotency-Key": f"host-{index}"})
             answer = conn.getresponse()
             answer.read()
             conn.close()
@@ -302,64 +311,84 @@ def survives_a_kill(service):
           "the new token does not work after the kill")
 
 
+WRITES_BURST = r'''
+import http.client, json, sys, threading, time
+PORT, OPS = int(sys.argv[1]), "ops-token"
+BODY = {"teams": [{"team_id": f"t{i}", "token": f"team-token-t{i}"} for i in range(20)],
+        "deployments": [{"deployment_id": f"d{i:03}", "team_id": f"t{i % 20}",
+                         "criticality": (i % 5) + 1, "windows": list(range((i % 7) + 1))}
+                        for i in range(300)],
+        "feed_token": "feed-token", "scanner_token": "scanner-token", "ops_token": OPS}
+conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=20)
+conn.request("POST", "/_test/reset", body=json.dumps(BODY),
+             headers={"Content-Type": "application/json"})
+answer = conn.getresponse(); answer.read(); conn.close()
+out, lock = [], threading.Lock()
+def one(i):
+    started = time.monotonic()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=20)
+        conn.request("POST", "/tokens",
+                     body=json.dumps({"team_id": "t1", "token": f"probe-{i}", "day": 1}),
+                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {OPS}",
+                              "Idempotency-Key": f"probe-{i}"})
+        answer = conn.getresponse(); answer.read(); conn.close()
+        res = (answer.status, time.monotonic() - started)
+    except Exception as exc:
+        res = (str(exc), time.monotonic() - started)
+    with lock:
+        out.append(res)
+threads = [threading.Thread(target=one, args=(i,)) for i in range(50)]
+began = time.monotonic()
+for thread in threads: thread.start()
+for thread in threads: thread.join(60)
+times = sorted(t for _, t in out)
+print(json.dumps({"total": time.monotonic() - began, "median": times[len(times)//2],
+                  "slowest": times[-1], "over_one_second": sum(1 for t in times if t > 1.0),
+                  "bad": [s for s, _ in out if s != 200][:2]}))
+'''
+
 @probe("19, 21", "50 concurrent writes against a state at the §2 volume")
 def write_path_at_volume(service):
     """The write path, measured at the state size WI-1 can reach.
 
     The service writes its whole state on every change, so the cost of a change grows
     with the state. This is the number to watch as the work items add state.
+
+    The burst runs inside the service's own container, the way the judges' runner
+    does, so the number is the service's and not the port relay in front of it. The
+    burst from the host is reported beside it, because the two differ by more than
+    anyone would guess: the relay path makes a write much slower than a read.
     """
-    teams, deployments = 20, 300
-    body = {
-        "teams": [{"team_id": f"t{index}", "token": f"team-token-t{index}"}
-                  for index in range(teams)],
-        "deployments": [{"deployment_id": f"d{index:03}",
-                         "team_id": f"t{index % teams}",
-                         "criticality": (index % 5) + 1,
-                         "windows": list(range((index % 7) + 1))}
-                        for index in range(deployments)],
-        "feed_token": "feed-token", "scanner_token": "scanner-token",
-        "ops_token": "ops-token",
-    }
-    ops = Client(f"http://127.0.0.1:{service.host_port}", token=FLEET["ops_token"])
-    answer = ops.request("POST", "/_test/reset", body=body, timeout=10.0)
-    check(answer.status == 204, f"the reset answered {answer.status}")
-
-    import http.client
-    import threading
-    out = []
-    lock = threading.Lock()
-
-    def one(index):
-        started = time.monotonic()
+    import json
+    code, out = run(["docker", "exec", service.name, "python3", "-c", WRITES_BURST,
+                     str(service.port)], check=False)
+    check(code == 0, f"the write burst inside the container failed: {out[:300]}")
+    inside = None
+    for line in out.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
         try:
-            conn = http.client.HTTPConnection("127.0.0.1", service.host_port, timeout=10)
-            conn.request("POST", "/tokens",
-                         body=json.dumps({"team_id": "t1", "token": f"tok-{index}", "day": 1}),
-                         headers={"Content-Type": "application/json",
-                                  "Authorization": f"Bearer {FLEET['ops_token']}"})
-            answer = conn.getresponse()
-            answer.read()
-            conn.close()
-            res = (answer.status, time.monotonic() - started)
-        except Exception as exc:                     # noqa: BLE001
-            res = (str(exc), time.monotonic() - started)
-        with lock:
-            out.append(res)
-
-    threads = [threading.Thread(target=one, args=(index,)) for index in range(50)]
-    began = time.monotonic()
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(30)
-    times = sorted(t for _, t in out)
-    total = time.monotonic() - began
-    check(not [s for s, _ in out if s != 200], f"a write in flight answered "
-                                              f"{[s for s, _ in out if s != 200][:3]}")
-    check(times[-1] < 1.0, f"the slowest of 50 writes took {times[-1]:.3f} s")
-    return (f"50 writes against {teams} teams and {deployments} deployments: "
-            f"{total:.3f} s, the slowest {times[-1]:.3f} s")
+            found = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(found, dict) and "over_one_second" in found:
+            inside = found
+    check(inside is not None,
+          f"the write burst inside the container printed no answer: {out[:300]}")
+    check(not inside["bad"], f"a write in flight answered {inside['bad'][:3]}")
+    over = int(inside["over_one_second"])
+    check(over == 0,
+          f"{over} of 50 writes took over 1 s: median {float(inside['median']):.3f} s, "
+          f"slowest {float(inside['slowest']):.3f} s")
+    # The same burst from the host, for the record: it crosses the port relay.
+    host = burst_from_the_host(service.host_port, 50, "POST", "/tokens")
+    size = run(["docker", "exec", service.name, "sh", "-c",
+                f"stat -c %s {service.state_dir}/state.json"], check=False)[1].strip()
+    return (f"inside the container: 50 writes in {float(inside['total']):.3f} s, the slowest "
+            f"{float(inside['slowest']):.3f} s, a {int(size) / 1024:.1f} KiB state; from the "
+            f"host: 50 in {host['total']:.3f} s, the slowest {host['slowest']:.3f} s")
 
 
 @probe("20", "the service takes the data volume of §2 that WI-1 can reach")
