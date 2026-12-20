@@ -503,3 +503,62 @@ uncommitted probe file alone, which is right, but it means the tree is not clean
 now. Before the official check the tree must be clean at the revision being checked, so
 the reviewer will need its probe work committed first. Both seats hold to that rule from
 D10: a check builds the working tree, so a dirty tree is a tree nobody accepted.
+
+## WI-2 — accepted
+
+**Accepted at `f953b8e697ebe5c0640f0229d94f0ed8d5100398`**, on the reviewer's own verdict.
+The reviewer built from `e92e78e`, whose `stage-1/` is byte-identical to `f953b8e`, so the
+image is the one that was committed.
+
+**What the reviewer ran.** The WI-1 subset of its probes — 33 probes, 0 failed, 2
+observations; the WI-2 subset — 26 probes, 0 failed; the delivery script — 10 pass, 0 fail
+over three clean runs; and the heavy run — 3,601 requests in 57.3 s, the slowest request
+0.070 s.
+
+**Lines verified.** 29-32, 34-36, 43, 66, 68-75, 111 (for the four endpoints of §12 that
+exist), 113-116, 125, plus WI-1's lines unchanged: 38-41, 44-50, 126, 10, 24-27, 42,
+52-54, 59-65, 123, 124, and the delivery lines 14-23.
+
+**Deferred, not failures:** 111 for the scans, the changes and the plans (WI-3 and WI-5);
+134 (an exposure needs WI-4); 28, 127 and the rest.
+
+**Line 117 holds**, checked by the reviewer itself rather than taken on report: after a
+SIGKILL and a start the keyed request answered with its first answer — 201, the same bytes
+— and a fresh key for the same body was refused `409 already_released`; the state came
+back with it, 36.3 KiB before the kill and 36.3 KiB after, healthy 0.27 s after the
+restart.
+
+## D16 — At the stated data volume the whole-state rewrite breaks §2's per-request limit
+
+This is the measurement that turns D12 and D14 from a decision about headroom into a
+requirement, and it came from the reviewer while accepting WI-2.
+
+**The measurement.** At WI-1's reachable volume — 20 teams, 300 deployments, a 55.5 KiB
+state — 50 concurrent writes take 0.081 s, 0.101 s, 0.109 s and 0.153 s over four runs,
+which is this machine moving the number by a factor of two under load; from the host
+through the relay, 0.54-0.92 s, which is the path and not the service.
+
+**At the §2 data volume plus the replay store — 954 KB of state — fifty concurrent writes
+took 1.164 s in total, and in the delivery script's run 4 of the 50 took over 1 s, the
+slowest 1.084 s.** §2 says "| Per-request timeout | 1 s |". So at the volume the document
+itself states, the whole-state rewrite lets individual requests exceed the per-request
+timeout, and the whole-state dump is the driver — exactly as D12 said it would be.
+
+**What this means.** The log is no longer a purchase of headroom; it is what the stage
+needs in order to satisfy line 21 at the stated volume. WI-2b therefore cannot slip, and
+it cannot slip to WI-6 either, because WI-6 is where the limits are verified and a stage
+that fails its own limits does not count.
+
+**What it says about the decisions.** D12 authorised the log because a write that costs
+O(state) is a latent failure against a limit that is fixed. The reviewer's measurement is
+that latent failure, arriving: not at twice the volume but at the volume the document
+names. The band was right to keep the log, and the band was right to keep it before WI-3
+rather than folding it into WI-6 — had it waited, the limits would have been measured
+against a service that could not meet them.
+
+**One thing the number also says.** The whole-state dump is the driver at 954 KB, so the
+log's two removals — the O(state) dump and the rename and the directory fsync an append
+does not need — are the two that matter here, and D15's pieces design makes the record
+O(its own size). WI-2b must report the write path at 38 KiB and at the §2 volume with
+the state size and the log's length beside each number; the two should now be about the
+same, and at the §2 volume they must be inside 1 s per request, which is the line.
