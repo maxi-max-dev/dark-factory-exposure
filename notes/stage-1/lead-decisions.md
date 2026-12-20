@@ -586,3 +586,46 @@ rather than letting a stage gate decide it.
 This is also the argument for compaction having a place: until it exists, the log's length
 — and so the fold — keeps growing with the request count. Compaction is WI-6's, and
 WI-2b measures the growth that makes it necessary.
+
+## D17 — The log paid for itself: WI-2b's measurements
+
+Committed at `c3f180fb241f491bc17b1661c2bfabc071b5c2cd`, with the builder's own numbers.
+
+**The write path, measured from inside the container.**
+
+| volume | state | log | 50 concurrent writes | slowest | over 1 s |
+|---|---|---|---|---|---|
+| WI-1's | 36.7 KiB | 36.7 KiB, 1 record | 0.045 / 0.016 / 0.017 s | 0.040 s | none |
+| §2's | 914.5 KiB | 1,152 KiB, 7,201 records | 0.031 / 0.016 / 0.013 s | 0.025 s | none |
+
+The baselines to beat were 0.081-0.153 s at WI-1's volume and **1.164 s with four of the
+fifty over 1 s** at §2's. So the two volumes now cost about the same, which is the whole
+point of the change: the write is O(change) rather than O(state), and the per-request
+limit holds at the volume the document states. D16's requirement is met.
+
+**The fold — the cost the log moved rather than removed — is 15.8 ms.** 13.4 ms to read
+the log and 2.4 ms to fold it, at 7,302 records and 1,166 KiB, against §2's 60 s to the
+first healthy response. D13 is settled: the fold is milliseconds, and the trade is sound
+today. The log's length is still unbounded — which is what makes compaction necessary, and
+compaction is WI-6's, where §13's state transfer lives.
+
+**The restart with the log as it stands** answers 295 ms after the restart, the log 1,935
+bytes before the kill and 1,935 bytes after; **the keyed request across the SIGKILL**
+answers with its first answer, 201 and the same bytes, with a fresh key for the same body
+refused `409 already_released`; and **everything observable before a restart is the same
+after it** — the deployment and its record, the release, the advisory, the tokens (the old
+one still unknown, the new one still acting) and the day.
+
+**The check that settles it is first-class**, as D15 requires: `checks/foldcheck.py` folds
+the log and compares it with the live state key by key after a change of every kind the
+service makes, and covers the three awkward cases — a reset and then more changes, a removal
+of something that is not there, and a path that names something that was never in the
+state. 20 of 20.
+
+**One note for the record, because it is the kind of detail that decides whether a number
+means anything.** The restart number cannot resolve the fold's own cost: WI-2's fold read
+36.3 KiB and was healthy in 0.27 s, and WI-2b's read 84.2 KiB and was healthy in 0.26 s —
+two very different loads, the same time. The restart time is the container's start, and
+the fold is inside it. So the fold's cost is the **in-process** measurement, 15.8 ms, and
+the restart number is the budget check against §2's 60 s. Two different questions, two
+different instruments; reading the fold's cost off the restart would be wrong.
