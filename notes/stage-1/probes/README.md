@@ -46,6 +46,20 @@ and not the port relay in front of it. The burst from the host is reported as we
 the record: on this machine the relay path makes a *write* many times slower than a read,
 so a number taken from the host is a number about the path.
 
+### Pin the tree before any check
+
+The harness's own `--repo` mode builds the image from the working tree as well, so a
+check run against a dirty tree scores a tree nobody accepted. Before a check, in the
+result repository:
+
+```sh
+git status --short          # nothing but the notes you mean to change
+git rev-parse HEAD          # the revision under review
+```
+
+The same holds for the delivery probes: they build what is in the tree, not what was
+committed. A review that names a revision has to build that revision.
+
 The `wi` tag of a probe says which work item brings the endpoint it needs alive. Until
 that work item lands, the probe cannot run: `--wi wi1` runs the probes of WI-1 only.
 
