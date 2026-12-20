@@ -562,3 +562,27 @@ does not need — are the two that matter here, and D15's pieces design makes th
 O(its own size). WI-2b must report the write path at 38 KiB and at the §2 volume with
 the state size and the log's length beside each number; the two should now be about the
 same, and at the §2 volume they must be inside 1 s per request, which is the line.
+
+### D13, added: the fold's cost is the log's length, and the log's length is not yet bounded
+
+The reviewer put the sharpest form of this: WI-2b's fold will be milliseconds rather than
+seconds **only if the log is compact** — if the log ends up as long as the state it
+replaces, the fold costs what the dump costs today.
+
+That is right, and it is the honest form of the trade. The fold is O(the log's length),
+and the log's length grows with the number of requests served — the same unbounded term
+D12 and D14 are about, now on the start path instead of the write path. A log roughly as
+long as the state it replaces means the fold costs about what one dump costs: **once, at
+start-up, instead of on every write.** That is the trade, and it is the right one, because
+a start-up happens rarely and a write happens constantly. §2's 60 s to the first healthy
+response is the budget the fold has to fit inside.
+
+So WI-2b reports **the fold time with the log's length beside it**, and the pair — not
+the time alone — is the number that tells us whether the trade is sound. If the fold at
+the §2 volume is milliseconds against a log of a few thousand records, D13 is settled. If
+it is seconds, compaction stops being WI-6's and becomes WI-2b's, and the lead re-plans
+rather than letting a stage gate decide it.
+
+This is also the argument for compaction having a place: until it exists, the log's length
+— and so the fold — keeps growing with the request count. Compaction is WI-6's, and
+WI-2b measures the growth that makes it necessary.
