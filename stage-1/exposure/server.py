@@ -128,9 +128,13 @@ class Handler(BaseHTTPRequestHandler):
                      head_only=(getattr(self, "command", "") == "HEAD"))
 
 
-def serve(port: int, state_path: str) -> None:
-    """Take up the state on disk and answer on `port` until the service is stopped."""
-    store = Store(state_path)
+def serve(port: int, log_path: str) -> None:
+    """Fold the log into the state, then answer on `port` until the service is stopped.
+
+    The fold happens before the socket is bound, so the first answer the service gives
+    is from the state the log holds and never from a half-folded one.
+    """
+    store = Store(log_path)
     store.load()
     httpd = Server(("0.0.0.0", port), Handler)
     httpd.app = App(store)

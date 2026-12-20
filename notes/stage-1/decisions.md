@@ -157,6 +157,44 @@ same, which is the whole point of the log; the time from the container starting 
 first healthy answer with the log as it stands, and the log's size beside it; and the
 keyed request across a SIGKILL, which must still answer with its first answer.
 
+### What the log looks like on disk, and what it cost
+
+The log is `$EXPOSURE_STATE_DIR/state.log`: one JSON record per line, of which the
+state is the fold. A record carries the piece of the state that changed:
+
+| record | what it means |
+|---|---|
+| `{"set": [path...], "value": ...}` | the value at that path is this |
+| `{"add": [path...], "value": ...}` | this was added to the list at that path |
+| `{"remove": [path...]}` | what was at that path is gone |
+| `{"reset": {the state}}` | the state as it stood — the first record of a new log |
+
+A path is a list of keys: `["releases", "libz", "1.0.0"]`, `["advisories", "A1",
+"exploited_day"]`, `["keys", "feed", "the-key"]`. The live state and the fold set, add
+and remove at a path with the same helpers, so a handler and its record cannot disagree
+about what a path means.
+
+**A record that was never finished is dropped.** A kill in the middle of writing a record
+leaves a line without its newline; the fold stops there and the log is cut back to the
+last whole record, so the next append lands on a whole log.
+
+**The fold's cost, measured at the §2 volume:** a log of 7,302 records and 1,166 KiB is
+read in 13.4 ms and folded in 2.4 ms — **15.8 ms** in all, against §2's 60 s to the
+first healthy response. D13 asked whether the fold would come back in milliseconds or in
+seconds, because seconds would move compaction from WI-6 into WI-2b. It comes back in
+milliseconds, with three orders of magnitude to spare, so compaction stays WI-6's.
+
+**The write path, measured from inside the container:**
+
+| volume | state | log | 50 concurrent writes |
+|---|---|---|---|
+| WI-1's (20 teams, 300 deployments) | 36.7 KiB | 36.7 KiB | 0.045 s, 0.016 s, 0.017 s |
+| §2's (3,000 releases, 600 advisories, the replay store) | 914.5 KiB | 1,152 KiB | 0.031 s, 0.016 s, 0.013 s |
+
+The two volumes cost about the same, which is what a record that is O(its own size)
+should do — and the slowest request at the §2 volume was 0.025 s, where the whole-state
+rewrite took 1.164 s with four of the fifty over a second.
+
 ## The retries of §12: what is remembered, and what makes two bodies the same
 
 The lead settled these in D11 before WI-2 began; what follows is how they are built.

@@ -44,11 +44,9 @@ def lookup(state: dict, caller_id: str, key: str):
     return state.get("keys", {}).get(caller_id, {}).get(key)
 
 
-def remember(state: dict, caller_id: str, key: str, path: str, body_hash: str,
-             status: int, payload) -> None:
-    """What the caller remembers under `key` from now on."""
-    state.setdefault("keys", {}).setdefault(caller_id, {})[key] = {
-        "path": path, "body": body_hash, "status": status, "response": payload}
+def entry(path: str, body_hash: str, status: int, payload) -> dict:
+    """What a caller remembers under a key: the answer, and what it answers."""
+    return {"path": path, "body": body_hash, "status": status, "response": payload}
 
 
 def reuse() -> ApiError:

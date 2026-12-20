@@ -1,12 +1,24 @@
-"""The state of the service, and the store that keeps it across a restart (spec §2).
+"""The state of the service, and the log that makes it durable (spec §2).
 
-Every accepted change is written to disk before the answer goes out, so that a restart
-of the container -- even one that gives the process no chance to shut down -- leaves
-every answer the service has sent true.
+The log is the durable record: every accepted change appends a record, and the record is
+flushed and fsynced before the answer goes out. The state is its fold: on start, the log
+is folded back into the state, so that every answer the service has sent stays true after
+a restart of the container — including one that gives the process no chance to shut down.
+
+A record carries the *piece* of the state that changed, not the operation that changed it.
+A fold of pieces is exact whatever the endpoints do afterwards; a fold of operations would
+replay today's logic over yesterday's records, so the fold's meaning would depend on when
+it was run, and a handler whose semantics changed would silently change the meaning of
+every record it ever wrote.
+
+An append needs neither the rename nor the directory fsync that a whole-state rewrite
+needs, so a change costs its own size and one fsync — what it costs, not what the state
+costs.
 """
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 import os
 import threading
@@ -18,24 +30,6 @@ def empty_state() -> dict:
     """The state of a service that has never been reset."""
     return {"day": 0, "teams": {}, "deployments": {}, "callers": {},
             "tokens": {}, "used_tokens": [], "releases": {}, "advisories": {}, "keys": {}}
-
-
-def write_atomic(path: str, data: bytes) -> None:
-    """Write `data` to `path` so that a crash leaves either the old file or the new one."""
-    folder = os.path.dirname(path) or "."
-    temporary = f"{path}.tmp"
-    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-    try:
-        os.write(handle, data)
-        os.fsync(handle)
-    finally:
-        os.close(handle)
-    os.replace(temporary, path)
-    folder_handle = os.open(folder, os.O_RDONLY)
-    try:
-        os.fsync(folder_handle)
-    finally:
-        os.close(folder_handle)
 
 
 def state_from_reset(body: dict) -> dict:
@@ -100,41 +94,173 @@ def state_from_reset(body: dict) -> dict:
             "keys": {}}
 
 
-class Store:
-    """The state, in memory and on disk."""
+# --- the pieces of the state ----------------------------------------------------------------
 
-    def __init__(self, path: str):
-        self.path = path
+def set_at(state: dict, path, value) -> None:
+    """Set `value` at `path`, creating the parts that are missing."""
+    node = state
+    for key in path[:-1]:
+        child = node.get(key)
+        if not isinstance(child, dict):
+            child = {}
+            node[key] = child
+        node = child
+    node[path[-1]] = value
+
+
+def add_at(state: dict, path, value) -> None:
+    """Add `value` to the list at `path`, making the list if it is missing."""
+    node = state
+    for key in path[:-1]:
+        child = node.get(key)
+        if not isinstance(child, dict):
+            child = {}
+            node[key] = child
+        node = child
+    last = path[-1]
+    items = node.get(last)
+    if not isinstance(items, list):
+        items = []
+        node[last] = items
+    items.append(value)
+
+
+def remove_at(state: dict, path) -> None:
+    """Remove what is at `path`; nothing there is nothing to do."""
+    node = state
+    for key in path[:-1]:
+        node = node.get(key)
+        if not isinstance(node, dict):
+            return
+    node.pop(path[-1], None)
+
+
+def apply_record(state: dict, record: dict) -> None:
+    """Apply one record to the state."""
+    if "reset" in record:
+        state.clear()
+        state.update(copy.deepcopy(record["reset"]))
+    elif "set" in record:
+        set_at(state, record["set"], record["value"])
+    elif "add" in record:
+        add_at(state, record["add"], record["value"])
+    elif "remove" in record:
+        remove_at(state, record["remove"])
+
+
+def fold(records) -> dict:
+    """The state the records hold."""
+    state = empty_state()
+    for record in records:
+        apply_record(state, record)
+    return state
+
+
+def write_atomic(path: str, data: bytes) -> None:
+    """Write `data` to `path` so that a crash leaves either the old file or the new one."""
+    folder = os.path.dirname(path) or "."
+    temporary = f"{path}.tmp"
+    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        os.write(handle, data)
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+    os.replace(temporary, path)
+    folder_handle = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(folder_handle)
+    finally:
+        os.close(folder_handle)
+
+
+class Store:
+    """The state in memory, and the log that makes it durable."""
+
+    def __init__(self, log_path: str):
+        self.log_path = log_path
         self.lock = threading.RLock()
         self.state = empty_state()
-        self._committed = json.dumps(self.state).encode("utf-8")
 
     def load(self) -> None:
-        """Take up the state a previous run of the service left behind."""
+        """Fold the log back into the state."""
+        self.state = fold(self.read_records())
+
+    def read_records(self) -> list:
+        """The records of the log, oldest first.
+
+        A record that was never finished — the process was killed in the middle of
+        writing it — is dropped, and the log is cut back to the last whole record, so
+        that the next append lands on a whole log.
+        """
         try:
-            with open(self.path, "rb") as handle:
+            with open(self.log_path, "rb") as handle:
                 data = handle.read()
         except FileNotFoundError:
+            return []
+        records = []
+        start = 0
+        end = 0
+        while True:
+            newline = data.find(b"\n", start)
+            if newline < 0:
+                break
+            line = data[start:newline]
+            start = newline + 1
+            end = start
+            if not line.strip():
+                continue
+            try:
+                records.append(json.loads(line))
+            except ValueError:
+                break
+        if end != len(data):
+            self.truncate(end)
+        return records
+
+    def truncate(self, size: int) -> None:
+        """Drop the tail of the log that was never finished."""
+        handle = os.open(self.log_path, os.O_WRONLY)
+        try:
+            os.ftruncate(handle, size)
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+
+    def append(self, records) -> None:
+        """Append records to the log and flush them to disk."""
+        if not records:
             return
-        self.state = json.loads(data)
-        self._committed = data
+        data = b"".join(json.dumps(record, separators=(",", ":")).encode("utf-8") + b"\n"
+                        for record in records)
+        handle = os.open(self.log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        try:
+            os.write(handle, data)
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+
+    def start_new_log(self, state: dict) -> None:
+        """Start a new log: the state as it stands is its first record."""
+        data = json.dumps({"reset": state}, separators=(",", ":")).encode("utf-8") + b"\n"
+        write_atomic(self.log_path, data)
 
     @contextlib.contextmanager
     def transaction(self):
-        """Yield the state for a change.
+        """A change: the records are written to the log before the answer goes out.
 
-        The change is written to disk before this returns, so the answer that follows it
-        is true after a restart. A change that fails leaves the state as it was.
+        The state and the log hold the same thing: the records of the change are appended
+        to the log, and the log folded back is the state. A change that fails leaves the
+        state as the log has it.
         """
         with self.lock:
+            pieces = []
             try:
-                yield self.state
+                yield self.state, pieces
             except BaseException:
-                self.state = json.loads(self._committed)
+                self.state = fold(self.read_records())
                 raise
-            data = json.dumps(self.state, separators=(",", ":")).encode("utf-8")
-            write_atomic(self.path, data)
-            self._committed = data
+            self.append(pieces)
 
     @contextlib.contextmanager
     def reading(self):

@@ -19,7 +19,7 @@ from . import retries
 from . import validation as v
 from . import versions
 from .errors import ApiError, forbidden, not_found, stale_time, token_taken, unauthenticated
-from .state import state_from_reset
+from .state import add_at, remove_at, set_at, state_from_reset
 
 
 def is_public(parts):
@@ -30,8 +30,9 @@ def is_public(parts):
 class Context:
     """What a handler works with: the request, the caller, and the state."""
 
-    def __init__(self, method, path, path_params, query, raw_body, headers, caller):
+    def __init__(self, method, path, path_params, query, raw_body, headers, caller, store):
         self.method = method
+        self.store = store
         self.path = f"{method} {path}"
         self.path_params = path_params
         self.query = query
@@ -43,6 +44,7 @@ class Context:
         self.key = None
         self.body_hash = None
         self.registered = False
+        self.pieces = None
         self._parsed = None
 
     def parsed(self):
@@ -69,6 +71,25 @@ class Context:
             raise stale_time(f"the last accepted day is {self.state['day']}")
         return day
 
+    def set(self, path, value):
+        """Change the state, and record the piece for the log (spec §2).
+
+        The live state and the fold use the same helpers, so a handler and its record
+        cannot disagree about what a path means.
+        """
+        set_at(self.state, path, value)
+        self.pieces.append({"set": list(path), "value": value})
+
+    def add(self, path, value):
+        """Add to a list in the state, and record the piece for the log."""
+        add_at(self.state, path, value)
+        self.pieces.append({"add": list(path), "value": value})
+
+    def remove(self, path):
+        """Remove from the state, and record the piece for the log."""
+        remove_at(self.state, path)
+        self.pieces.append({"remove": list(path)})
+
     def key_the(self):
         """The repeated-key check (spec §12).
 
@@ -87,11 +108,11 @@ class Context:
             raise retries.reuse()
         return entry["status"], entry["response"]
 
-    def remember(self, state, status, payload) -> None:
+    def remember(self, status, payload) -> None:
         """What the caller remembers under this request's key, if it has one."""
         if self.registered and self.key is not None:
-            retries.remember(state, self.caller["caller_id"], self.key, self.path,
-                             self.body_hash, status, payload)
+            self.set(("keys", self.caller["caller_id"], self.key),
+                     retries.entry(self.path, self.body_hash, status, payload))
 
 
 class Route:
@@ -168,18 +189,19 @@ class App:
         if route.roles is not None and caller["role"] not in route.roles:
             raise forbidden(f"a {caller['role']} may not do that")
 
-        context = Context(method, path, params, query, raw_body, headers, caller)
+        context = Context(method, path, params, query, raw_body, headers, caller, self.store)
         if not route.mutates:
             with self.store.reading() as state:
                 context.state = state
                 return route.act(context, route.parse(context))
 
-        with self.store.transaction() as state:
+        with self.store.transaction() as (state, pieces):
             context.state = state
+            context.pieces = pieces
             status, payload = self.answer(route, context)
-            context.remember(state, status, payload)
-            if status in (200, 201) and context.day is not None:
-                state["day"] = max(state["day"], context.day)
+            context.remember(status, payload)
+            if status in (200, 201) and context.day is not None and context.day > state["day"]:
+                context.set(("day",), context.day)
             return status, payload
 
     def answer(self, route, context):
@@ -233,8 +255,10 @@ def parse_reset(context):
 
 
 def act_reset(context, state):
+    """The state is replaced, and the log starts again (spec §2)."""
     context.state.clear()
     context.state.update(state)
+    context.store.start_new_log(context.state)
     return 204, None
 
 
@@ -289,12 +313,12 @@ def act_token(context, parsed):
     if parsed["token"] in context.state["used_tokens"]:
         raise token_taken("that token has been held before")
     caller = context.state["callers"][parsed["caller_id"]]
-    context.state["tokens"].pop(caller["token"], None)
-    caller["token"] = parsed["token"]
-    context.state["tokens"][parsed["token"]] = parsed["caller_id"]
-    context.state["used_tokens"].append(parsed["token"])
+    context.remove(("tokens", caller["token"]))
+    context.set(("callers", parsed["caller_id"], "token"), parsed["token"])
+    context.set(("tokens", parsed["token"]), parsed["caller_id"])
+    context.add(("used_tokens",), parsed["token"])
     if parsed["team_id"] is not None:
-        context.state["teams"][parsed["team_id"]]["token"] = parsed["token"]
+        context.set(("teams", parsed["team_id"], "token"), parsed["token"])
         return 200, {"token": {"team_id": parsed["team_id"], "day": parsed["day"]}}
     return 200, {"token": {"role": parsed["caller_id"], "day": parsed["day"]}}
 
@@ -330,10 +354,10 @@ def parse_release(context):
 def act_release(context, release):
     """The release is made, unless that version is already out (spec §6)."""
     context.accept_day(release["day"])
-    released = context.state["releases"].setdefault(release["package"], {})
+    released = context.state["releases"].get(release["package"], {})
     if release["version"] in released:
         raise ApiError(409, "already_released", "that version is already released")
-    released[release["version"]] = release["day"]
+    context.set(("releases", release["package"], release["version"]), release["day"])
     return 201, {"release": {"package": release["package"], "version": release["version"],
                              "day": release["day"]}}
 
@@ -365,7 +389,7 @@ def act_advisory(context, advisory):
               "ranges": advisory["ranges"], "severity": advisory["severity"],
               "likelihood": advisory["likelihood"], "published_day": advisory["day"],
               "exploited_day": None}
-    context.state["advisories"][advisory["advisory_id"]] = record
+    context.set(("advisories", advisory["advisory_id"]), record)
     return 201, {"advisory": view_of_advisory(record)}
 
 
@@ -386,7 +410,7 @@ def act_exploited(context, parsed):
     advisory = context.state["advisories"][parsed["advisory_id"]]
     if advisory["exploited_day"] is not None:
         raise ApiError(409, "already_exploited", "that advisory is already flagged")
-    advisory["exploited_day"] = parsed["day"]
+    context.set(("advisories", parsed["advisory_id"], "exploited_day"), parsed["day"])
     return 200, {"advisory": view_of_advisory(advisory)}
 
 

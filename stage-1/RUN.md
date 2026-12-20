@@ -42,10 +42,11 @@ environment and the state lives in `/data`.
 
 ## Where the state is kept
 
-The state lives in `/data/state.json` inside the container. Every accepted change is
-written there and flushed to disk before the answer goes out, so the state — and every
-answer the service has sent — survives a restart of the container, including one that
-gives the process no chance to shut down:
+The state lives in `/data/state.log` inside the container: an append-only log of the
+changes, one JSON record per line, of which the state is the fold. Every accepted change
+appends a record and flushes it to disk before the answer goes out, so the state — and
+every answer the service has sent — survives a restart of the container, including one
+that gives the process no chance to shut down:
 
 ```sh
 docker run --rm -p 8080:8080 -e PORT=8080 exposure-stage-1   # write some state
@@ -106,5 +107,5 @@ sh checks/restart.sh exposure-stage-1 http://127.0.0.1:8080
 | `exposure/server.py` | the HTTP server: threaded, HTTP/1.1, standard library only |
 | `exposure/app.py` | the routes, the order a request is checked in, the handlers |
 | `exposure/validation.py` | the checks a request body must pass |
-| `exposure/state.py` | the state and the store that keeps it across a restart |
+| `exposure/state.py` | the state, and the log it is the fold of |
 | `exposure/errors.py` | the refusals and their codes |
