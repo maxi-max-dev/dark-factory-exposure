@@ -128,6 +128,35 @@ logic over yesterday's records. An append needs neither the rename nor the direc
 fsync that a whole-state rewrite needs, so a change costs its own size and one fsync.
 Compaction and the export format stay with WI-6.
 
+### The fold, and the check that buys it
+
+WI-2b is bought on one property: **the fold of the log reproduces the state exactly**.
+So the fold is not a check that happens to run — it is the work item's own proof, and it
+is reported as a comparison of the folded log with the live state, key by key.
+
+The comparison is exact by construction rather than by care: the live state and the fold
+use the *same* helpers to set, add and remove at a path, so a handler and its record
+cannot disagree about what a path means. Three cases are where a path-based record goes
+wrong, and the shared helpers answer all three:
+
+- **A reset and then more changes.** The reset is a record of its own — the whole state
+  as it stands — so the fold replaces the state with it and the later records apply to
+  the state the reset left, not to the one it replaced. `POST /_test/reset` starts a new
+  log, so this is the shape of every log that begins with a reset.
+- **A removal of something that is not there.** The fold removes a path that is not there
+  by doing nothing, and the live state does the same, so the fold is defined rather than
+  an error.
+- **A path that names something that was never in the state.** Setting at a path creates
+  the parts that are missing, in the fold and in the live state alike, so the two agree
+  on what an absent path means.
+
+What WI-2b reports, measured the way the lead asks: the write path at 38 KiB and at the
+§2 volume, from inside the container, against the ~0.1 s and ~0.47 s baselines, with the
+state size and the log's length beside each number — and the two should now be about the
+same, which is the whole point of the log; the time from the container starting to the
+first healthy answer with the log as it stands, and the log's size beside it; and the
+keyed request across a SIGKILL, which must still answer with its first answer.
+
 ## The retries of §12: what is remembered, and what makes two bodies the same
 
 The lead settled these in D11 before WI-2 began; what follows is how they are built.
