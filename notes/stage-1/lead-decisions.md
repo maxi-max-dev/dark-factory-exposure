@@ -390,3 +390,50 @@ state transfer, because an export has to materialise the state from the log, and
 are the same piece of work over the same file. So: WI-2 does not compact, and D12's
 boundary holds — but the fold's growth is now written down as the thing compaction
 settles, rather than left as an assumption.
+
+## D14 — D1 and D12 reconciled; the log becomes WI-2b, before WI-3
+
+The builder raised the write-path question with its own measurement, the lead answered it
+(D12: the log goes in WI-2), and WI-2 was committed without the log — the builder reading
+D1, which records the whole-state rewrite as the house style "with its cost", and WI-6,
+which owns the limits. Two of the lead's own decisions said different things. That is the
+lead's fault, and it is settled here.
+
+**D1's condition, checked against the measurement.** D1 said the whole-state rewrite is the
+house style "so long as the file must stay small enough for a 1 s per-request budget at the
+stated data volume". At the stated volume plus the replay store the state is 1.9 MB, the
+dump is 8-10 ms per write and fifty concurrent writes serialise to about 0.47 s. So D1's
+condition is met today — inside the budget, with a factor of two of headroom rather than a
+factor of sixteen. What D1 did not say, because it could not have been known then, is that
+the state now carries the keyed answers, and so grows with the **number of requests
+served** — a term §2 does not bound. D12 is that term, and D12 supersedes D1's house style
+for the write path: the rewrite stays until the log replaces it, and the log comes next.
+
+**The decision.** The log is **WI-2b**, dispatched after the reviewer's WI-2 verdict and
+before WI-3. Not WI-6, because the storage layer is cheapest to change before WI-3 puts
+scans and changes on top of it, and because the term that breaches the limit is now a
+property of WI-2's own design rather than of some later stage's state. Not inside WI-2,
+because the reviewer is already checking `f953b8e` and a second revision would mean
+checking a tree that is not the one under review.
+
+**What WI-2b is.** The store becomes an append-only log of changes: each accepted change
+appends a record, the record is flushed and fsynced before the answer goes out, the state
+is the fold of the log, the log is folded at start-up before `/health` answers, and
+`POST /_test/reset` starts a new log. The in-memory state is unchanged. An append needs
+neither the rename nor the directory fsync that a whole-state rewrite needs, so a write
+becomes O(change) in bytes and O(change) in fsyncs. Compaction and the export format stay
+with WI-6, where §13's state transfer lives.
+
+**What WI-2b must measure.** The write path at 38 KiB and at the §2 volume, from inside
+the container, against the ~0.1 s and ~0.47 s baselines; the time from the container
+starting to the first healthy answer with the log as it stands, and the log's size beside
+it (D13's fold); and the keyed request across a SIGKILL, which `checks/restart.sh` now
+proves and which must still hold.
+
+**And a finding about this machine, from the builder, that the reviewer needs.** Right after
+`checks/restart.sh` kills and starts the container, the Lima relay's port forward is not
+re-established for a moment, and a probe run that starts immediately answers
+`ConnectionRefusedError`. `docker events` shows the container's lifecycle and no
+service-side error, and the same run a moment later is clean. So a check that restarts the
+service and then probes it has to wait for the forward to come back — the harness's own
+restart fixture already does, by waiting for `/health` inside 60 s.
