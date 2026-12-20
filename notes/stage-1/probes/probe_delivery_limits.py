@@ -284,6 +284,47 @@ def no_outbound_network():
         service.stop()
 
 
+@probe("18, 22, 23", "the restart with the log as it stands, and the time it takes")
+def restart_with_the_log(service):
+    """The cost D13 moved: the log is folded at start-up, so the time from the
+    container coming back to the first healthy answer grows with the log.
+
+    The state is made non-trivial first, the container is killed with SIGKILL, and
+    the time back to a healthy answer is measured, with the size of the state
+    directory beside it.
+    """
+    import http.client
+    ops = Client(f"http://127.0.0.1:{service.host_port}", token=FLEET["ops_token"])
+    reset = ops.request("POST", "/_test/reset", body=FLEET, timeout=10.0)
+    check(reset.status == 204, f"the reset answered {reset.status}")
+
+    # Leave records behind: every request that carries a key leaves one.
+    for index in range(200):
+        answer = ops.post("/tokens", {"team_id": "t1", "token": f"log-{index}", "day": 1},
+                          key=f"log-key-{index}")
+        check(answer.status in (200, 409), f"a request answered {answer.status}")
+
+    def state_size():
+        out = run(["docker", "exec", service.name, "sh", "-c",
+                   f"du -sb {service.state_dir} | cut -f1"], check=False)[1].strip()
+        try:
+            return int(out.split()[0])
+        except (ValueError, IndexError):
+            return 0
+
+    before = state_size()
+    service.restart()
+    took = service.wait_healthy(60.0)
+    after = state_size()
+    check(took < 60.0, f"the service was healthy {took:.1f} s after the restart")
+    # The state came back: the team still holds the token it was given.
+    fresh = Client(f"http://127.0.0.1:{service.host_port}", token="log-199")
+    check(fresh.get("/deployments/d1").status == 200,
+          "the state did not come back with the container")
+    return (f"the log as it stands: {before / 1024:.1f} KiB before the kill, "
+            f"{after / 1024:.1f} KiB after; healthy {took:.2f} s after the restart")
+
+
 @probe("22, 23", "the state survives a kill with no chance to shut down")
 def survives_a_kill(service):
     ops = Client(f"http://127.0.0.1:{service.host_port}", token=FLEET["ops_token"])
@@ -534,6 +575,8 @@ def main() -> int:
                             "the service answers in a container without a network")[1])
         step("22, 23", lambda: (survives_a_kill(service),
                                 "the state survived a kill with no chance to shut down")[1])
+        step("18, 22, 23", lambda: f"the restart with the log as it stands: "
+                     f"{restart_with_the_log(service)}")
         step("19, 21", lambda: f"the write path at the state size WI-1 reaches: "
                      f"{write_path_at_volume(service)}")
         step("20", lambda: f"the data volume WI-1 reaches: {reset_volume(service)}")
