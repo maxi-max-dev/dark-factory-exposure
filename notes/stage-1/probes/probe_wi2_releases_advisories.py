@@ -50,6 +50,9 @@ def other_text_is_422(ctx):
     answer = publish(ctx, ranges=[{"introduced": "1.0.0", "fixed": "y"}])
     ctx.expect(answer, 422)
 
+
+@case("31", "text where a version is expected in a scan is 422", wi="wi3")
+def other_text_is_422_in_a_scan(ctx):
     answer = ctx.scanner.post("/deployments/d1/scans",
                                {"day": 0, "packages": [{"package": "libz",
                                                         "version": "1.2"}]},

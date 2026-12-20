@@ -4,7 +4,7 @@ Checklist lines: 11, 25, 35-36, 55-58, 60-65, 76-86, 129, 131, 132.
 """
 from __future__ import annotations
 
-from probe_lib import case, new_key, subset
+from probe_lib import Client, case, new_key, subset
 
 
 def release(ctx, version, day=0, package="libz"):
@@ -63,13 +63,17 @@ def ids(ctx):
                                  "windows": [0]}],
                 "feed_token": "f", "scanner_token": "s", "ops_token": "o"}
         ctx.expect(ctx.ops.post("/_test/reset", body=body), 422)
-    # An advisory id.
-    answer = advisory(ctx, advisory_id="a b")
-    ctx.expect(answer, 422)
-    answer = advisory(ctx, advisory_id="z" * 65)
-    ctx.expect(answer, 422)
-    answer = advisory(ctx, advisory_id="A-1.:_x")
-    ctx.expect(answer, 201)
+    # An advisory id. The resets above replaced the fleet, so the feed's token is the
+    # one the last reset named, not the standard one.
+    feed = Client(ctx.base, "f")
+    def advise(advisory_id):
+        return feed.post("/advisories", {"advisory_id": advisory_id, "package": "libz",
+                                          "ranges": [{"introduced": None, "fixed": None}],
+                                          "severity": 50, "likelihood": 100, "day": 0},
+                         key=new_key())
+    ctx.expect(advise("a b"), 422)
+    ctx.expect(advise("z" * 65), 422)
+    ctx.expect(advise("A-1.:_x"), 201)
 
 
 # --------------------------------------------------------------------------- §5 callers

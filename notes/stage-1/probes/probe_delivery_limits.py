@@ -14,6 +14,7 @@ The image is built from the stage folder the way the RUN.md says and is started 
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import socket
@@ -207,6 +208,27 @@ def concurrency(service):
             f"slowest {host['slowest']:.3f} s")
 
 
+def host_get(port, path="/health", attempts=10, pause=0.5):
+    """A GET on the host path, waiting for the port forward to come back.
+
+    After a restart the relay's forward is not re-established for a moment, and a
+    request that arrives in that moment is refused by the machine, not by the service.
+    """
+    last = None
+    for _ in range(attempts):
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request("GET", path)
+            answer = conn.getresponse()
+            answer.read()
+            conn.close()
+            return answer.status
+        except OSError as exc:
+            last = exc
+            time.sleep(pause)
+    raise last
+
+
 def burst_from_the_host(port, count, method="GET", path="/health"):
     """The same burst from the host, through the published port."""
     import http.client
@@ -312,6 +334,12 @@ def restart_with_the_log(service):
         except (ValueError, IndexError):
             return 0
 
+    # A keyed request, so that the answer can be replayed after the kill.
+    feed = Client(f"http://127.0.0.1:{service.host_port}", token=FLEET["feed_token"])
+    release = {"package": "libz", "version": "9.9.9", "day": 1}
+    first = feed.post("/releases", release, key="restart-key")
+    check(first.status == 201, f"the keyed release answered {first.status}")
+
     before = state_size()
     service.restart()
     took = service.wait_healthy(60.0)
@@ -321,6 +349,16 @@ def restart_with_the_log(service):
     fresh = Client(f"http://127.0.0.1:{service.host_port}", token="log-199")
     check(fresh.get("/deployments/d1").status == 200,
           "the state did not come back with the container")
+    # The keyed request is remembered: the same key and body answers with the first
+    # answer, and a fresh key for the same body is refused.
+    host_get(service.host_port)
+    again = feed.post("/releases", release, key="restart-key")
+    check(again.status == 201 and again.text == first.text,
+          f"the keyed request did not answer with its first answer: {again.text[:200]} "
+          f"instead of {first.text[:200]}")
+    other = feed.post("/releases", release, key="another-key")
+    check(other.status == 409,
+          f"a fresh key for the same body answered {other.status}, not 409")
     return (f"the log as it stands: {before / 1024:.1f} KiB before the kill, "
             f"{after / 1024:.1f} KiB after; healthy {took:.2f} s after the restart")
 
