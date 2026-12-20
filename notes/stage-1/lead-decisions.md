@@ -437,3 +437,48 @@ re-established for a moment, and a probe run that starts immediately answers
 service-side error, and the same run a moment later is clean. So a check that restarts the
 service and then probes it has to wait for the forward to come back — the harness's own
 restart fixture already does, by waiting for `/health` inside 60 s.
+
+## D15 — What a log record carries, and the check that settles it
+
+The builder's choice for WI-2b, confirmed before the work item goes out.
+
+**A record carries the piece of the state that changed, not the operation that changed
+it.** A set at a path, an addition to a list, a removal, or the whole state of a reset.
+
+**Why.** A fold of pieces is exact whatever the endpoints do later. A fold of operations
+folds by replaying today's logic over yesterday's records — so the meaning of the log
+depends on when it is folded, and a handler whose semantics change silently changes the
+meaning of every record it ever wrote. That is a failure mode that surfaces months later,
+in a log nobody can read. Pieces are dull and exact, and dull and exact is what a durable
+record should be.
+
+**The check that settles it: fold the log and compare it with the live state, key by
+key.** This is the property WI-2b is bought on, not an optional extra. A change made by a
+handler that the log did not record shows up there rather than at a restart, where it
+would be much harder to attribute.
+
+**The three awkward cases the check must cover**, because that is where a path-based
+record goes wrong:
+
+1. **A reset followed by more changes** — the fold must not apply later records to a state
+   the reset replaced.
+2. **A removal of something that is not there** — the fold must be defined, and must not
+   be an error.
+3. **A path that names something that was never in the state** — again defined, not an
+   error.
+
+If the fold and the live state agree on all three, the design holds. If they do not, the
+pieces need a shape that says what an absent path means.
+
+**What the design makes measurable, and what WI-2b must report.** Because a record is
+O(its own size), the cost of a change should now be independent of how much state has
+accumulated — which is the claim D12 and D14 rest on. So WI-2b reports the write path at
+38 KiB and at the §2 volume, from inside the container, against the ~0.1 s and ~0.47 s
+baselines, with the state size and the log's length beside each number. The two should
+now be about the same, and that is the whole point of the change.
+
+**A note on the tree, for the official stage check.** The builder left the reviewer's
+uncommitted probe file alone, which is right, but it means the tree is not clean right
+now. Before the official check the tree must be clean at the revision being checked, so
+the reviewer will need its probe work committed first. Both seats hold to that rule from
+D10: a check builds the working tree, so a dirty tree is a tree nobody accepted.
