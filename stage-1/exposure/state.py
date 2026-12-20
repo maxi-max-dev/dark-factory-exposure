@@ -17,7 +17,7 @@ from . import validation as v
 def empty_state() -> dict:
     """The state of a service that has never been reset."""
     return {"day": 0, "teams": {}, "deployments": {}, "callers": {},
-            "tokens": {}, "used_tokens": []}
+            "tokens": {}, "used_tokens": [], "releases": {}, "advisories": {}, "keys": {}}
 
 
 def write_atomic(path: str, data: bytes) -> None:
@@ -96,7 +96,8 @@ def state_from_reset(body: dict) -> dict:
         tokens[team["token"]] = f"team:{team_id}"
 
     return {"day": 0, "teams": teams, "deployments": deployments, "callers": callers,
-            "tokens": tokens, "used_tokens": sorted(held)}
+            "tokens": tokens, "used_tokens": sorted(held), "releases": {}, "advisories": {},
+            "keys": {}}
 
 
 class Store:

@@ -1,10 +1,10 @@
-"""A local exercise of the stage-1 foundation, with the standard library alone.
+"""A local exercise of the stage-1 service, with the standard library alone.
 
     python3 checks/selfcheck.py http://127.0.0.1:8080
 
 It checks the behaviour this stage promises: the error envelope, the check order, the
-day rules, the caller model, the reset and the limits. It is a development aid, not
-part of the image.
+day rules, the caller model, the reset, the versions and ranges, the releases and
+advisories, and the retry machinery. It is a development aid, not part of the image.
 """
 from __future__ import annotations
 
@@ -14,39 +14,49 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8080"
 
 FLEET = {
     "teams": [{"team_id": "t1", "token": "team-token-t1"},
               {"team_id": "t2", "token": "team-token-t2"}],
-    "deployments": [{"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0, 3]},
-                    {"deployment_id": "d2", "team_id": "t2", "criticality": 5, "windows": [0]}],
+    "deployments": [{"deployment_id": "d1", "team_id": "t1", "criticality": 3,
+                     "windows": [0, 3]},
+                    {"deployment_id": "d2", "team_id": "t2", "criticality": 5,
+                     "windows": [0, 1, 2, 3, 4, 5, 6]}],
     "feed_token": "feed-token", "scanner_token": "scanner-token", "ops_token": "ops-token",
 }
+
+ADVISORY = {"advisory_id": "A1", "package": "libz",
+            "ranges": [{"introduced": "1.0.0", "fixed": "1.2.0"}],
+            "severity": 75, "likelihood": 120, "day": 3}
 
 FAILURES = []
 CHECKS = 0
 
 
-def call(method, path, body=None, token=None, key=None, headers=None):
+def new_key() -> str:
+    """A fresh idempotency key."""
+    return uuid.uuid4().hex
+
+
+def call(method, path, body=None, token=None, key=None, raw=None):
     """One request: the status and the parsed body."""
-    data = None if body is None else json.dumps(body).encode("utf-8")
+    data = raw if raw is not None else (json.dumps(body).encode("utf-8") if body is not None else None)
     request = urllib.request.Request(BASE + path, data=data, method=method)
     request.add_header("Content-Type", "application/json")
     if token:
         request.add_header("Authorization", f"Bearer {token}")
-    if key:
+    if key is not None:
         request.add_header("Idempotency-Key", key)
-    for name, value in (headers or {}).items():
-        request.add_header(name, value)
     try:
         with urllib.request.urlopen(request, timeout=10) as answer:
-            raw = answer.read()
-            return answer.status, (json.loads(raw) if raw else None)
+            raw_answer = answer.read()
+            return answer.status, (json.loads(raw_answer) if raw_answer else None)
     except urllib.error.HTTPError as error:
-        raw = error.read()
-        return error.code, (json.loads(raw) if raw else None)
+        raw_answer = error.read()
+        return error.code, (json.loads(raw_answer) if raw_answer else None)
 
 
 def check(name, condition, detail=""):
@@ -69,6 +79,21 @@ def error_code(answer):
     if isinstance(answer, dict) and isinstance(answer.get("error"), dict):
         return answer["error"].get("code")
     return None
+
+
+def release(package="libz", version="1.0.0", day=0, key=None, token="feed-token"):
+    return call("POST", "/releases", {"package": package, "version": version, "day": day},
+                token=token, key=key or new_key())
+
+
+def advisory(**changes):
+    body = {**ADVISORY, **changes}
+    return call("POST", "/advisories", body, token="feed-token", key=new_key())
+
+
+def give_token(team_id="t1", token="a-token", day=0, key=None):
+    return call("POST", "/tokens", {"team_id": team_id, "token": token, "day": day},
+                token="ops-token", key=key or new_key())
 
 
 def main():
@@ -149,36 +174,33 @@ def main():
 
     status, answer = call("POST", "/tokens",
                           {"role": "feed", "token": "x", "day": 0, "nonsense": True},
-                          token="ops-token")
+                          token="ops-token", key=new_key())
     check("a body that does not name its fields is 422", status == 422, f"{status} {answer}")
 
-    status, answer = call("POST", "/tokens", {"role": "feed", "token": "x"}, token="ops-token")
+    status, answer = call("POST", "/tokens", {"role": "feed", "token": "x"}, token="ops-token",
+                           key=new_key())
     check("a body without a day is 422", status == 422, f"{status} {answer}")
 
     status, answer = call("POST", "/tokens", {"role": "feed", "token": "x", "day": -1},
-                          token="ops-token")
+                          token="ops-token", key=new_key())
     check("a day below zero is 422", status == 422, f"{status} {answer}")
 
     status, answer = call("POST", "/tokens", {"role": "feed", "token": "x", "day": 1.5},
-                          token="ops-token")
+                          token="ops-token", key=new_key())
     check("a day that is not an integer is 422", status == 422, f"{status} {answer}")
 
     status, answer = call("POST", "/tokens",
-                          {"role": "feed", "token": "x", "day": 0, "extra": 1}, token="ops-token")
-    check("a field the body does not name is 422", status == 422, f"{status} {answer}")
-
-    status, answer = call("POST", "/tokens",
                           {"role": "feed", "team_id": "t1", "token": "x", "day": 0},
-                          token="ops-token")
+                          token="ops-token", key=new_key())
     check("naming two callers is 422", status == 422, f"{status} {answer}")
 
     status, answer = call("POST", "/tokens", {"team_id": "nope", "token": "x", "day": 0},
-                          token="ops-token")
+                          token="ops-token", key=new_key())
     check("an unknown team is 404", status == 404, f"{status} {answer}")
 
     # --- the days ----------------------------------------------------------
     status, answer = call("POST", "/tokens", {"role": "feed", "token": "feed-2", "day": 5},
-                          token="ops-token")
+                          token="ops-token", key=new_key())
     check("ops gives a caller a new token", status == 200, f"{status} {answer}")
     check("the answer does not repeat the token",
           "feed-2" not in json.dumps(answer or {}), answer)
@@ -190,36 +212,175 @@ def main():
     status, answer = call("GET", "/deployments/d1", token="feed-2")
     check("the new token acts as that caller", status == 403, f"{status} {answer}")
 
-    status, answer = call("POST", "/tokens", {"role": "feed", "token": "feed-2", "day": 5},
-                          token="ops-token")
+    status, answer = give_token("t1", "feed-2", 5)
     check("a token that has been held is 409", status == 409, f"{status} {answer}")
     check("the refusal is token_taken", error_code(answer) == "token_taken", answer)
 
-    status, answer = call("POST", "/tokens", {"role": "feed", "token": "feed-3", "day": 3},
-                          token="ops-token")
+    status, answer = give_token("t1", "feed-3", 3)
     check("a day below the last accepted one is 409", status == 409, f"{status} {answer}")
     check("the refusal is stale_time", error_code(answer) == "stale_time", answer)
 
-    status, answer = call("POST", "/tokens", {"role": "feed", "token": "feed-3", "day": 5},
-                          token="ops-token")
+    status, answer = give_token("t1", "feed-3", 5)
     check("a day equal to the last accepted one is accepted", status == 200, f"{status} {answer}")
 
-    status, answer = call("POST", "/tokens", {"role": "feed", "token": "feed-4", "day": 9},
-                          token="ops-token")
+    status, answer = give_token("t1", "feed-4", 9)
     check("a higher day is accepted", status == 200, f"{status} {answer}")
 
-    status, answer = call("POST", "/tokens", {"role": "feed", "token": "feed-5", "day": 8},
-                          token="ops-token")
+    status, answer = give_token("t1", "feed-5", 8)
     check("a refused request does not lower the day", status == 409, f"{status} {answer}")
-    status, answer = call("POST", "/tokens", {"role": "feed", "token": "feed-6", "day": 9},
-                          token="ops-token")
+    status, answer = give_token("t1", "feed-6", 9)
     check("the day after a refusal is still the last accepted one", status == 200,
           f"{status} {answer}")
 
     reset()
-    status, answer = call("POST", "/tokens", {"role": "feed", "token": "feed-7", "day": 0},
-                          token="ops-token")
+    status, answer = give_token("t1", "feed-7", 0)
     check("after a reset the day is zero again", status == 200, f"{status} {answer}")
+
+    # --- versions ----------------------------------------------------------
+    reset()
+    for good in ("0.0.0", "1.2.3", "0.10.0", "10.20.30", "999999999.0.0"):
+        status, answer = release("libz", good, 0)
+        check(f"the version {good} is a version", status == 201, f"{status} {answer}")
+    for bad in ("1.2", "1.2.3.4", "01.2.3", "1.02.3", "1.2.03", "1.2.3-rc1", "1.2.3 ",
+                " 1.2.3", "-1.2.3", "1..3", "v1.2.3", "1.2.3\n", "", "1000000000.0.0",
+                "1.2.3+build", "abc"):
+        status, answer = release("libz", bad, 0)
+        check(f"the version {bad!r} is refused", status == 422, f"{status} {answer}")
+
+    # --- ranges ------------------------------------------------------------
+    reset()
+    status, answer = advisory(ranges=[{"introduced": "1.9.0", "fixed": "1.10.0"}])
+    check("a range whose bounds compare numerically is accepted", status == 201, f"{status} {answer}")
+    status, answer = advisory(advisory_id="A2", ranges=[{"introduced": "1.10.0", "fixed": "1.9.0"}])
+    check("a range whose introduced is newer is refused", status == 422, f"{status} {answer}")
+    status, answer = advisory(advisory_id="A3", ranges=[{"introduced": "1.0.0", "fixed": "1.0.0"}])
+    check("a range whose bounds are equal is refused", status == 422, f"{status} {answer}")
+    status, answer = advisory(advisory_id="A4", ranges=[{"introduced": None, "fixed": None}])
+    check("a range with no bounds is accepted", status == 201, f"{status} {answer}")
+    status, answer = advisory(advisory_id="A5", ranges=[{"introduced": "1.0.0"}])
+    check("a range without a fixed bound is refused", status == 422, f"{status} {answer}")
+    status, answer = advisory(advisory_id="A6",
+                              ranges=[{"introduced": "1.0.0", "fixed": "2.0.0", "extra": 1}])
+    check("a range with a field it does not name is refused", status == 422, f"{status} {answer}")
+    status, answer = advisory(advisory_id="A7", ranges=[])
+    check("an advisory without a range is refused", status == 422, f"{status} {answer}")
+    status, answer = advisory(advisory_id="A8", ranges=[{"introduced": None, "fixed": None}] * 11)
+    check("an advisory with eleven ranges is refused", status == 422, f"{status} {answer}")
+
+    # --- releases and advisories -------------------------------------------
+    reset()
+    status, answer = release("libz", "1.2.0", 4)
+    check("a release answers 201 with the release echoed", status == 201, f"{status} {answer}")
+    check("the release is echoed", (answer or {}).get("release") ==
+          {"package": "libz", "version": "1.2.0", "day": 4}, answer)
+    status, answer = release("libz", "1.2.0", 5)
+    check("a release that is already out is 409", status == 409, f"{status} {answer}")
+    check("the refusal is already_released", error_code(answer) == "already_released", answer)
+    status, answer = release("liby", "1.2.0", 5)
+    check("the same version of another package is a new release", status == 201,
+          f"{status} {answer}")
+
+    reset()
+    status, answer = advisory()
+    check("an advisory answers 201 with published_day and exploited_day null",
+          status == 201, f"{status} {answer}")
+    check("the advisory is echoed", (answer or {}).get("advisory") ==
+          {"advisory_id": "A1", "package": "libz",
+           "ranges": [{"introduced": "1.0.0", "fixed": "1.2.0"}],
+           "severity": 75, "likelihood": 120, "published_day": 3, "exploited_day": None}, answer)
+    status, answer = advisory()
+    check("an advisory that is known is 409", status == 409, f"{status} {answer}")
+    check("the refusal is already_exists", error_code(answer) == "already_exists", answer)
+    status, answer = advisory(advisory_id="A2", package="nosuchpackage")
+    check("the package of an advisory need not have a release", status == 201, f"{status} {answer}")
+
+    status, answer = call("POST", "/advisories/A1/exploited", {"day": 9}, token="feed-token",
+                           key=new_key())
+    check("flagging an advisory answers 200 with exploited_day", status == 200, f"{status} {answer}")
+    check("the advisory is echoed", (answer or {}).get("advisory", {}).get("exploited_day") == 9,
+          answer)
+    status, answer = call("POST", "/advisories/A1/exploited", {"day": 10}, token="feed-token",
+                           key=new_key())
+    check("flagging an advisory twice is 409", status == 409, f"{status} {answer}")
+    check("the refusal is already_exploited", error_code(answer) == "already_exploited", answer)
+    status, answer = call("POST", "/advisories/ghost/exploited", {"day": 10}, token="feed-token",
+                           key=new_key())
+    check("flagging an unknown advisory is 404", status == 404, f"{status} {answer}")
+
+    status, answer = call("GET", "/advisories/A1", token="ops-token")
+    check("ops reads an advisory", status == 200, f"{status} {answer}")
+    status, answer = call("GET", "/advisories/ghost", token="ops-token")
+    check("an unknown advisory is 404", status == 404, f"{status} {answer}")
+    status, answer = call("GET", "/advisories/A1", token="team-token-t1")
+    check("a team may not read an advisory", status == 403, f"{status} {answer}")
+
+    # --- the retries --------------------------------------------------------
+    reset()
+    status, answer = call("POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 0},
+                          token="feed-token")
+    check("an endpoint of §12 refuses a request without a key", status == 422, f"{status} {answer}")
+    status, answer = call("POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 0},
+                          token="feed-token", key="")
+    check("an empty key is refused", status == 422, f"{status} {answer}")
+    status, answer = call("POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 0},
+                          token="feed-token", key="k" * 201)
+    check("a key of 201 characters is refused", status == 422, f"{status} {answer}")
+    status, answer = call("POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 0},
+                          token="feed-token", key="k")
+    check("a key of one character is accepted", status == 201, f"{status} {answer}")
+    status, answer = call("POST", "/_test/reset", FLEET)
+    check("an endpoint outside §12 needs no key", status == 204, f"{status} {answer}")
+
+    reset()
+    key = new_key()
+    body = {"package": "libz", "version": "1.0.0", "day": 0}
+    first = call("POST", "/releases", body, token="feed-token", key=key)
+    check("the first answer is 201", first[0] == 201, f"{first}")
+    again = call("POST", "/releases", body, token="feed-token", key=key)
+    check("the same key and body answers the first answer again", again[0] == 201, f"{again}")
+    check("the answers are the same", again[1] == first[1], f"{first[1]} vs {again[1]}")
+    other = call("POST", "/releases", {"package": "libz", "version": "2.0.0", "day": 0},
+                 token="feed-token", key=key)
+    check("the same key with another body is 409", other[0] == 409, f"{other}")
+    check("the refusal is idempotency_key_reuse", error_code(other[1]) == "idempotency_key_reuse",
+          other[1])
+    another = call("POST", "/advisories", {**ADVISORY, "day": 0}, token="feed-token", key=key)
+    check("the same key on another path is 409", another[0] == 409, f"{another}")
+    fresh = call("POST", "/releases", body, token="feed-token", key=new_key())
+    check("a fresh key for the same release is 409", fresh[0] == 409, f"{fresh}")
+    check("the refusal is already_released", error_code(fresh[1]) == "already_released", fresh[1])
+
+    reset()
+    key = new_key()
+    refused = call("POST", "/releases", {"package": "libz"}, token="feed-token", key=key)
+    check("a body that is refused is 422", refused[0] == 422, f"{refused}")
+    free = call("POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 0},
+                token="feed-token", key=key)
+    check("a refusal before the key leaves the key free", free[0] == 201, f"{free}")
+
+    reset()
+    key = new_key()
+    first = call("POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 10},
+                 token="feed-token", key=key)
+    check("a release on day ten is 201", first[0] == 201, f"{first}")
+    call("POST", "/releases", {"package": "liby", "version": "1.0.0", "day": 20},
+         token="feed-token", key=new_key())
+    again = call("POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 10},
+                 token="feed-token", key=key)
+    check("a repeat is recognised before the day is checked", again[0] == 201, f"{again}")
+    check("the repeated answer is the first answer", again[1] == first[1],
+          f"{first[1]} vs {again[1]}")
+
+    reset()
+    key = new_key()
+    first = call("POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 0},
+                 token="feed-token", key=key)
+    refused = call("POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 0},
+                   token="feed-token", key=new_key())
+    check("a release that is already out is refused", refused[0] == 409, f"{refused}")
+    again = call("POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 0},
+                 token="feed-token", key=new_key())
+    check("a fresh key for it is refused the same way", again[0] == 409, f"{again}")
 
     # --- the limits --------------------------------------------------------
     baseline = []

@@ -109,6 +109,36 @@ tens of kilobytes, so writing it whole is both simple and quick: a reset of the 
 volume takes 40 ms. A write-ahead log is the place to go if a later stage's state
 grows; it is not needed here.
 
+## The retries of §12: what is remembered, and what makes two bodies the same
+
+The lead settled these in D11 before WI-2 began; what follows is how they are built.
+
+**The order is the code's shape.** Every endpoint has two halves: `parse` checks the ids
+in the path and the body, and `act` does the work. The dispatcher runs them with the
+repeated key between them — the path ids, then the body, then the key, then the day, then
+the state the request needs. What is remembered of a request follows from where it
+fails: a refusal in `parse` happens before the key is consulted, so nothing is left
+under the key; everything from the key onwards is left, the replay, a `409 stale_time`
+and the refusals about the state alike.
+
+**Two bodies are the same when their canonical JSON is the same** — the keys sorted, no
+insignificant spacing. The body is hashed, not kept, so that remembering a request costs
+a fixed size however long its body is; a scan body carries thirty packages, and a
+quarter makes thousands of requests.
+
+**A key belongs to the caller's stable identity** — its role, or its team — and not to
+the token string, so a caller keeps its keys when it gets a new token. The identity is
+already in the state, because WI-1's rotation needs it.
+
+**The endpoints that exist so far require the key**: `POST /releases`,
+`POST /advisories`, `POST /advisories/{id}/exploited` and `POST /tokens`. The other
+three of §12 — the scans, the changes and the plans — come with WI-3 and WI-5, and the
+route table says which endpoints are keyed, so the next endpoint cannot forget it.
+
+**The replay is the first answer byte for byte**: the payload is kept as it was built,
+and the same serializer writes it again, so a retry answers with the same status and the
+same bytes.
+
 ## How the limits were measured
 
 The service answers 50 requests in flight in about 0.1 s: 50 concurrent `GET /health`
@@ -131,3 +161,18 @@ from the same host, through the same published port, with the same client: 0.038
 environment explanation for a symptom is a hypothesis until a control isolates it — a
 server with the suspected knob turned up, and a copy of the service with only that knob
 turned up, compared through the same path.
+
+**The write path is the one that will not scale.** The state is rewritten whole on
+every change, and that costs the whole state, not the change. At the volume of §2 with
+the replay store WI-2 adds — 20 teams, 300 deployments of thirty packages, 3,000
+releases, 600 advisories and 5,000 keyed answers — the state is 1.9 MB, of which 8 to
+10 ms is serializing it and 1 ms is writing it and flushing it. Fifty concurrent writes
+come to about 0.47 s, inside the 1 s budget but with a factor of two of headroom instead
+of a factor of sixteen. The largest quarter the reference world plays makes 4,332
+requests, so the replay store is part of that.
+
+The fix is an append-only log of changes with a periodic compaction, which makes a
+change cost its own size. It is not in WI-2, and it is not mine to put there: the lead's
+D1 records the whole-state rewrite as the house style with its cost, and WI-6 owns "the
+limits". It is raised in the room with these numbers, so the decision is made with them
+in hand rather than with a surprise.

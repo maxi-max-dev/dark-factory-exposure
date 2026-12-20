@@ -41,14 +41,14 @@ def need_fields(body: dict, names, what: str = "body") -> None:
             raise validation_failed(f"{what} is missing {name}")
 
 
-def want_id(value, name: str) -> str:
+def want_id(value, name: str = "id") -> str:
     """An id: `^[A-Za-z0-9_.:-]{1,64}$` (spec §3)."""
     if not isinstance(value, str) or not ID_PATTERN.match(value):
         raise validation_failed(f"{name} is not an id")
     return value
 
 
-def want_package(value, name: str) -> str:
+def want_package(value, name: str = "package") -> str:
     """A package name: `^[a-z0-9][a-z0-9-]{0,63}$` (spec §3)."""
     if not isinstance(value, str) or not PACKAGE_PATTERN.match(value):
         raise validation_failed(f"{name} is not a package name")
