@@ -106,8 +106,27 @@ state before the change or the state after it — never half of one.
 
 **Why.** At the data volume of §2 (20 teams, 300 deployments) the whole state is a few
 tens of kilobytes, so writing it whole is both simple and quick: a reset of the full
-volume takes 40 ms. A write-ahead log is the place to go if a later stage's state
-grows; it is not needed here.
+volume takes 40 ms.
+
+**The write-ahead log is what the band has decided, and it is WI-2b.** The line this
+replaces said a log was "not needed here", which was written in WI-1 and was superseded by
+my own WI-2 measurement: the keyed answers live in the state, so the state grows with the
+**number of requests served**, and §2 bounds the data volume, not the request count. A
+design whose write cost grows without bound is a latent failure against the 1 s limit, not
+a number that happens to fit today. The lead's D12 records the decision and D14 settles
+the order: the verdict on WI-2 first, then **WI-2b**, then WI-3 — the storage layer
+changes before more endpoints go on top of it.
+
+The shape the log takes, when WI-2b comes: the log is the durable record and the state
+is its fold. Each accepted change appends a record, and the record is flushed and fsynced
+before the answer goes out; on start the log is folded back into the state before
+`/health` answers; `POST /_test/reset` starts a new log. A record carries the **piece of
+the state that changed** rather than the operation that changed it — a set at a path, an
+addition to a list, a removal, or the whole state of a reset — because a fold of pieces
+is exact whatever the endpoints do later, while a fold of operations would replay today's
+logic over yesterday's records. An append needs neither the rename nor the directory
+fsync that a whole-state rewrite needs, so a change costs its own size and one fsync.
+Compaction and the export format stay with WI-6.
 
 ## The retries of §12: what is remembered, and what makes two bodies the same
 
