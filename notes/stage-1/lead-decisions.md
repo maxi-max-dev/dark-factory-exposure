@@ -354,3 +354,39 @@ ordering, not preference:
 inside the container, against the log — and the number has to show headroom, not sit at
 0.47 s. If the builder judges this too large to carry inside WI-2, it says so and the lead
 splits WI-2, rather than half doing it.
+
+## D13 — The fold at start-up is the cost the log moves, not the cost it removes
+
+Raised by the reviewer, and it is the right question to ask of the change D12 authorised.
+
+**The trade.** The log replaces a whole-state rewrite per change with an append per
+change, which is what D12 wanted. But the state is then the fold of the log, and the fold
+happens at start-up: the log is read and folded before the service answers anything.
+So the cost does not disappear — it moves from the write path to the start path, and it
+moves from O(state) to O(records). The records grow with the number of requests served,
+because every request adds a keyed response, and §2 bounds the *data* volume and not the
+request count. That is the same unbounded growth D12 was about, on the other side of the
+restart.
+
+**The bound that decides it.** §2 gives "Start to first healthy response | 60 s", and the
+harness's own restart check waits for `/health` inside that same 60 s after the container
+comes back. So the fold has to fit in 60 s, and the fold is O(records). At the request
+counts a quarter produces — a few hundred requests a day over 180 days, plus the graded
+suite's own — the log is a few thousand records of a few hundred bytes each, and folding
+it is milliseconds. The margin is three to four orders of magnitude, so the fold does not
+constrain the design.
+
+**What WI-2 must measure and report.** The time from the container starting to the first
+healthy answer **with the log as it stands** — not a fresh log — and the log's size beside
+it. That is the number D12 did not have, and it is the one that tells us whether the
+trade is worth what it cost. The reviewer's `checks/restart.sh` already exercises the
+kill-and-start path, so the figure belongs there.
+
+**Why compaction stays with WI-6.** It is the thing that bounds the log's length, and
+until it exists the fold keeps growing with the request count. But the graded check runs
+against the finished stage, not against the intermediate work items, and the fold at the
+volumes above is milliseconds rather than seconds. Compaction also belongs with §13's
+state transfer, because an export has to materialise the state from the log, and the two
+are the same piece of work over the same file. So: WI-2 does not compact, and D12's
+boundary holds — but the fold's growth is now written down as the thing compaction
+settles, rather than left as an assumption.
