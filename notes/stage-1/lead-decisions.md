@@ -467,8 +467,29 @@ record goes wrong:
 3. **A path that names something that was never in the state** — again defined, not an
    error.
 
-If the fold and the live state agree on all three, the design holds. If they do not, the
-pieces need a shape that says what an absent path means.
+**How the builder answered all three, and the answer is the design.** The live state and
+the fold use the **same helpers** to set, add and remove at a path, so a handler and its
+record cannot disagree about what a path means:
+
+- *a reset and then more changes* — the reset is a record of its own, the whole state as
+  it stands, so the fold replaces the state with it and the later records apply to the
+  state the reset left. And since `POST /_test/reset` starts a new log, the reset record
+  is the first record of every log that begins with a reset.
+- *a removal of something that is not there* — removing a path that is not there does
+  nothing, in the fold and in the live state alike, so the fold is defined rather than an
+  error.
+- *a path that names something that was never in the state* — setting at a path creates the
+  parts that are missing, in both, so the two agree on what an absent path means.
+
+That is what makes the comparison a **proof** rather than a sample: the check is not "the
+fold looks right for the paths we thought of", it is "the fold and the live state are the
+same document" — which is exactly what D12 and D14 are bought on.
+
+**One more thing the builder has put in the code rather than only in the notes:** the
+reason for pieces over operations, in the docstring where the next person will read it. A
+fold of *operations* depends on when it is run, because it replays today's logic over
+yesterday's records — and any handler whose semantics change silently changes the meaning
+of every record it ever wrote. Pieces are dull and exact.
 
 **What the design makes measurable, and what WI-2b must report.** Because a record is
 O(its own size), the cost of a change should now be independent of how much state has
