@@ -335,12 +335,31 @@ def restart_with_the_log(service):
         check(answer.status in (200, 409), f"a request answered {answer.status}")
 
     def state_size():
-        out = run(["docker", "exec", service.name, "sh", "-c",
-                   f"du -sb {service.state_dir} | cut -f1"], check=False)[1].strip()
+        """What the service had to load: the directory's bytes and its largest file.
+
+        The names are the service's own, so the probe does not look for one: it reports
+        whatever is there and how big the biggest piece of it is.
+        """
+        script = (f"du -sb {service.state_dir} | cut -f1; "
+                  f"big=$(ls -S {service.state_dir} | head -1); "
+                  f'echo "$big $(stat -c %s {service.state_dir}/$big 2>/dev/null || echo 0)"')
+        out = run(["docker", "exec", service.name, "sh", "-c", script], check=False)[1]
+        lines = [line.strip() for line in out.splitlines() if line.strip()]
         try:
-            return int(out.split()[0])
+            total = int(lines[0].split()[0])
         except (ValueError, IndexError):
-            return 0
+            total = 0
+        name, biggest = "", 0
+        if len(lines) > 1:
+            parts = lines[1].split()
+            if parts:
+                name = parts[0]
+            if len(parts) > 1:
+                try:
+                    biggest = int(parts[1])
+                except ValueError:
+                    biggest = 0
+        return total, name, biggest
 
     # A keyed request, so that the answer can be replayed after the kill.
     feed = Client(f"http://127.0.0.1:{service.host_port}", token=FLEET["feed_token"])
@@ -348,10 +367,10 @@ def restart_with_the_log(service):
     first = feed.post("/releases", release, key="restart-key")
     check(first.status == 201, f"the keyed release answered {first.status}")
 
-    before = state_size()
+    before, before_name, before_big = state_size()
     service.restart()
     took = service.wait_healthy(60.0)
-    after = state_size()
+    after, after_name, after_big = state_size()
     check(took < 60.0, f"the service was healthy {took:.1f} s after the restart")
     # The state came back: the team still holds the token it was given.
     fresh = Client(f"http://127.0.0.1:{service.host_port}", token="log-199")
@@ -367,8 +386,61 @@ def restart_with_the_log(service):
     other = feed.post("/releases", release, key="another-key")
     check(other.status == 409,
           f"a fresh key for the same body answered {other.status}, not 409")
-    return (f"the log as it stands: {before / 1024:.1f} KiB before the kill, "
-            f"{after / 1024:.1f} KiB after; healthy {took:.2f} s after the restart")
+    return (f"what it had to load: {before / 1024:.1f} KiB before the kill "
+            f"({before_name} {before_big / 1024:.1f} KiB), {after / 1024:.1f} KiB after "
+            f"({after_name} {after_big / 1024:.1f} KiB); healthy {took:.2f} s after the restart")
+
+
+@probe("22, 23, 117", "a reset followed by more changes comes back as it was")
+def reset_then_changes(service):
+    """The fold must not apply later records to a state the reset replaced.
+
+    From outside: a release and an advisory before the reset, the reset, more changes
+    after it, a SIGKILL and a start. The later changes must be there and the earlier
+    ones must not.
+    """
+    feed = Client(f"http://127.0.0.1:{service.host_port}", token=FLEET["feed_token"])
+    ops = Client(f"http://127.0.0.1:{service.host_port}", token=FLEET["ops_token"])
+
+    def release(version, key):
+        return feed.post("/releases", {"package": "libz", "version": version, "day": 0},
+                         key=key)
+
+    def advisory(advisory_id, key):
+        return feed.post("/advisories", {"advisory_id": advisory_id, "package": "libz",
+                                         "ranges": [{"introduced": None, "fixed": None}],
+                                         "severity": 50, "likelihood": 100, "day": 0},
+                         key=key)
+
+    reset = ops.request("POST", "/_test/reset", body=FLEET, timeout=10.0)
+    check(reset.status == 204, f"the reset answered {reset.status}")
+    check(release("1.0.0", "before-reset").status == 201, "the first release failed")
+    check(advisory("BEFORE", "before-reset-advisory").status == 201,
+          "the first advisory failed")
+    reset = ops.request("POST", "/_test/reset", body=FLEET, timeout=10.0)
+    check(reset.status == 204, f"the reset answered {reset.status}")
+    check(release("2.0.0", "after-reset").status == 201, "the second release failed")
+    check(advisory("AFTER", "after-reset-advisory").status == 201,
+          "the second advisory failed")
+
+    service.restart()
+    service.wait_healthy(60.0)
+    host_get(service.host_port)
+
+    # What came after the reset is there.
+    answer = ops.get("/advisories/AFTER")
+    check(answer.status == 200, f"the advisory published after the reset is gone: "
+                                 f"{answer.status} {answer.text[:120]}")
+    answer = release("2.0.0", "yet-another-key")
+    check(answer.status == 409,
+          f"the release published after the reset is gone: {answer.status} {answer.text[:120]}")
+    # What came before it is not.
+    answer = ops.get("/advisories/BEFORE")
+    check(answer.status == 404, f"the advisory published before the reset came back: "
+                                 f"{answer.status} {answer.text[:120]}")
+    answer = release("1.0.0", "a-fresh-key")
+    check(answer.status == 201, f"the release published before the reset is still there: "
+                                f"{answer.status} {answer.text[:120]}")
 
 
 @probe("22, 23", "the state survives a kill with no chance to shut down")
@@ -411,7 +483,10 @@ if RESET:
     conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=20)
     conn.request("POST", "/_test/reset", body=json.dumps(BODY),
                  headers={"Content-Type": "application/json"})
-    answer = conn.getresponse(); answer.read(); conn.close()
+    answer = conn.getresponse(); reset_text = answer.read().decode(); conn.close()
+    if answer.status != 204:
+        print(json.dumps({"reset": answer.status, "reset_body": reset_text[:200]}))
+        raise SystemExit(1)
 out, lock = [], threading.Lock()
 def one(i):
     started = time.monotonic()
@@ -476,7 +551,7 @@ def write_path_at_volume(service, reset=True):
     # The same burst from the host, for the record: it crosses the port relay.
     host = burst_from_the_host(service.host_port, 50, "POST", "/tokens")
     size = run(["docker", "exec", service.name, "sh", "-c",
-                f"stat -c %s {service.state_dir}/state.json"], check=False)[1].strip()
+                f"du -sb {service.state_dir} | cut -f1"], check=False)[1].strip()
     return (f"inside the container: 50 writes in {float(inside['total']):.3f} s, the slowest "
             f"{float(inside['slowest']):.3f} s, a {int(size) / 1024:.1f} KiB state; from the "
             f"host: 50 in {host['total']:.3f} s, the slowest {host['slowest']:.3f} s")
@@ -633,6 +708,8 @@ def main() -> int:
                             "the service answers in a container without a network")[1])
         step("22, 23", lambda: (survives_a_kill(service),
                                 "the state survived a kill with no chance to shut down")[1])
+        step("22, 23, 117", lambda: (reset_then_changes(service),
+                                   "a reset followed by more changes came back as it was")[1])
         step("18, 22, 23", lambda: f"the restart with the log as it stands: "
                      f"{restart_with_the_log(service)}")
         step("19, 21", lambda: f"the write path at the state size WI-1 reaches: "
