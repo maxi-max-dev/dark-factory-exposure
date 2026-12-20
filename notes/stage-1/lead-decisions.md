@@ -197,6 +197,15 @@ suspected knob turned up, and a copy of the service with only that knob turned u
 skipped that step and let a plausible story stand in for a measurement, and a real
 defect was about to be reported as a property of the machine.
 
+**What the second correction adds.** The relay does not cause a 1 s tail — that was
+the backlog, and the fix stands — but it does make the *write* path several times slower
+than the service's own cost: 0.49-0.70 s from the host against 0.065-0.15 s inside, for
+the same burst, while the read burst through the same path is 0.025 s. So the host path
+describes neither the service's write cost nor its read cost, and a number taken there
+must be reported as what it is. This is the second time this stage that the rule written
+down after the first mistake — *a number is reported with the command, the path, the
+client and the number of runs* — caught a number that did not belong to the service.
+
 **What still stands.**
 
 1. The official stage check runs in isolated mode, where the suite runs inside a
@@ -276,31 +285,42 @@ request is found under the same caller.
 Raised by the builder with measurements behind it, and it is a lead decision because it
 changes the shape of the storage layer and where it is done.
 
-**The measurement, corrected after the reviewer measured where the time goes.** The
-figures first recorded here were the right shape but the wrong comparison. At the
-standard fleet — a 3.7 KiB state — 50 concurrent writes take 0.061 s. At the volume
-WI-1 can actually reach — 20 teams, 300 deployments, a 38 KiB state, with no releases,
-no advisories and no replay store — the same burst takes **0.46-0.55 s** (three runs:
-0.462, 0.550, 0.466). That is half the 1 s budget before WI-2 adds anything, so the
-number the log has to beat is about 0.5 s at 38 KiB, not 0.061 s.
+**The measurement, corrected twice — and the second correction was the reviewer's own
+number being wrong.**
 
-A single write, alone, costs 1.37 ms at 3.7 KiB and 1.51 ms at 38 KiB: the whole-state
-dump barely moves it. Fifty in flight cost 9-11 ms each. So at WI-1's size the driver is
-the *serialised durable write* — open, write, fsync, rename, directory fsync — and not
-the size of what is written. The dump only becomes the driver at the 1.9 MB the builder
-measured for the full §2 volume plus the replay store, where 8-10 ms of a ~10 ms write
-is `json.dumps`.
+The first correction: the 0.061 s was the same burst at the standard fleet's 3.7 KiB, and
+at the volume WI-1 can reach — 20 teams, 300 deployments, a 38 KiB state — the burst
+took 0.46-0.55 s, which looked like half the budget spent before WI-2 added anything.
 
-**So the log has two things to remove, and the second is easy to miss.** It removes the
-O(state) dump, which is the part that grows without bound — §2 bounds the *data* volume,
-not the number of requests, and every request adds a keyed response. And it removes the
-rename and the directory fsync from every write, because an append needs neither: one
-append and one fsync against the current open, write, fsync, rename, directory fsync.
-What remains is the irreducible cost of answering only after the change is durable.
+The second correction: those 0.46-0.55 s figures were themselves taken **from the host,
+through the published port**. The same burst, same container, same 38.1 KiB state,
+measured both ways in one run: inside the container 0.078 s and 0.151 s (the slowest
+0.070 s and 0.142 s); from the host 0.700 s and 0.664 s. Against the current tree with
+the corrected probe: inside 0.065 s, the slowest 0.064 s, a 55.5 KiB state; from the host
+0.492 s. So the service's own cost at 38 KiB is **0.065-0.15 s**, and the half-second
+figure was the relay path. The relay makes a *write* several times slower than a read —
+the read burst through the same path is 0.025 s — so the host path does not describe the
+service, and the judges' isolated mode does not cross it at all.
 
-The absolute figures may include this machine's durable-write cost, which the judges'
-machine need not share. The part that carries over is the growth with state size, and
-that is what the log removes.
+**The storage location does not matter.** With the state size held constant at 39,475
+bytes, the same burst from inside the container: the container's own writable layer
+0.082 s, a named Docker volume 0.080 s, a host bind mount 0.053 s. Three locations, one
+number. The absolute figures are not this machine's durable-write cost in any
+storage-specific sense.
+
+**What survives of the first correction.** The builder's ~0.47 s at 1.9 MB with the
+replay store stands: it is arithmetic from in-process timings rather than a host
+measurement, and there the dump is 8-10 ms per write and fifty of them serialise to about
+half a second. That is the growth D12 is about. And "fifty in flight cost 9-11 ms each"
+was itself a host-path artefact: in-container a write costs about 1.3-3 ms, close to the
+1.37-1.51 ms of a single write, so the lock serialises them without a six-fold
+degradation.
+
+**So the number to beat at WI-1's size is about 0.1 s in-container, not 0.5 s** — and
+the conclusion is better supported for it, not worse. At WI-1's size the dump is not the
+driver at all; the durable write path is. The log's two removals — the O(state) dump, and
+the rename and directory fsync that an append does not need — are exactly the two things
+between WI-1's 0.1 s and the half second the full volume would cost.
 
 **The decision.** The append-only log goes in **WI-2**, not WI-6. The reasoning is
 ordering, not preference:
