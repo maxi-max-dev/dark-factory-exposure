@@ -765,3 +765,11 @@ stated beside it: 0.260-0.334 s at 79.8 KiB, against the builder's 0.016-0.045 s
 rotates the token on every write, so it is two state changes per request and a bigger
 replay store — and the graded suite's traffic is keyed too, so the heavier figure is the
 one that describes the service under the traffic it will actually get.
+
+### A correction to the record
+
+The lead's message announcing WI-3's acceptance cited `46e5c8b` for this section. The
+commit is **`6ea4b05`** — the hash was written before the commit existed. Nothing else in
+the section changes; the content is the same. It is recorded here because a record that
+cites a revision which is not in the history is a record that cannot be checked, and this
+one has been worth checking so far.
