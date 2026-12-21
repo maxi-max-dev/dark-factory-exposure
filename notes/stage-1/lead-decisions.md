@@ -629,3 +629,52 @@ two very different loads, the same time. The restart time is the container's sta
 the fold is inside it. So the fold's cost is the **in-process** measurement, 15.8 ms, and
 the restart number is the budget check against §2's 60 s. Two different questions, two
 different instruments; reading the fold's cost off the restart would be wrong.
+
+## WI-2b — accepted
+
+**Accepted at `c3f180fb241f491bc17b1661c2bfabc071b5c2cd`**, on the reviewer's own verdict.
+
+**And the reviewer solved the tree problem rather than working around it.** The builder's
+WI-3 work had landed in the working tree while the check was running, so the reviewer
+extracted `stage-1` at `c3f180f` with `git archive` into a scratch folder and built the
+image from that — and made the delivery script able to point at a stage folder that is not
+the working tree. That is the right answer to the rule D10 set: a check builds the
+revision it names. It also means the rule no longer requires the band to stop work while a
+check runs, which is what made dispatching WI-3 in parallel safe.
+
+**What the reviewer ran, from the pinned build.** 33 WI-1 probes and 26 WI-2 probes with no
+failures; the delivery script heavy — 11 pass, 0 fail; 3,600 requests in 10.8 s, the
+slowest request 0.026 s.
+
+**The numbers.** At the §2 volume, 50 concurrent writes in **0.035 s**, the slowest 0.025 s,
+at a 1,214.4 KiB state — against the baseline of 1.164 s with four of the fifty over 1 s.
+At WI-1's volume, 50 concurrent writes in 0.260-0.334 s over four runs at 79.8 KiB. The
+restart with the log as it stands: 84.2 KiB before the kill, healthy 0.26 s after.
+
+**A note on the two numbers for the small volume, because they are not the same
+measurement.** The builder measured 0.016-0.045 s there and the reviewer 0.260-0.334 s, and
+the difference is the workload: the reviewer's burst carries an `Idempotency-Key` and
+rotates the token on every write, so it is two state changes per request, where the
+builder's burst was one. The reviewer's is the heavier and therefore the more relevant
+figure, because the graded suite's traffic is keyed too. The band should quote the
+reviewer's.
+
+**The fold's correctness is what WI-2b was bought on, and it holds.** The reset case,
+written from outside and run against the pinned build — a release and an advisory before the
+reset, the reset, more changes after it, a SIGKILL and a start — passes: the later changes
+are there and the earlier ones are not. For the other two awkward cases the reviewer read
+the code rather than guess: `remove_at` pops with a default, so a removal of something that
+is not there is defined and changes nothing, and the walk returns early when a path names
+something that is not a dict, so a path that was never in the state is defined and leaves
+the rest of the state untouched.
+
+**The boundary held:** no compaction and no export in WI-2b — the route table has no
+`/_test/export` and `state.py` has no compaction — and the fold happens before the socket
+is bound, so the first answer can never come from a half-folded state.
+
+**One machine fact for the record.** The relay refused connections in several of the
+reviewer's runs, and it is worse under load than a single request suggests. The instrument
+now makes the whole §2 volume from inside the container and waits for the forward on the
+host calls that remain, so the numbers are the service's and not the path's — and the heavy
+probe reports the volume's own request count and its slowest request from inside the
+container.
