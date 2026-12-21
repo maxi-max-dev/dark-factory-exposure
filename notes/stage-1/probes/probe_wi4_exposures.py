@@ -41,8 +41,10 @@ def listed(ctx, client=None, query=""):
             "fix_by, exploited and overdue", wi="wi4")
 def exposure_shape(ctx):
     ctx.expect(release(ctx, "1.0.0"), 201)
+    # The advisory appears on day 3 and the deployment begins running the affected
+    # version on day 4, so the exposure opens on day 4: the later of the two.
+    ctx.expect(advisory(ctx, severity=50, day=3), 201)
     ctx.expect(scan(ctx, day=4, packages=[{"package": "libz", "version": "1.0.0"}]), 200)
-    ctx.expect(advisory(ctx, severity=50, day=4), 201)
     doc = exposures(ctx)
     ctx.check(len(doc.get("exposures") or []) == 1,
               f"there is no exposure: {doc}")
