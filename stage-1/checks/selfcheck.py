@@ -382,6 +382,76 @@ def main():
                  token="feed-token", key=new_key())
     check("a fresh key for it is refused the same way", again[0] == 409, f"{again}")
 
+    # --- scans and changes -------------------------------------------------
+    reset()
+    call("POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 0},
+         token="feed-token", key=new_key())
+    status, answer = call("POST", "/deployments/d1/scans",
+                          {"day": 2, "packages": [{"package": "libz", "version": "1.0.0"}]},
+                          token="scanner-token", key=new_key())
+    check("a scan answers 200 with the deployment", status == 200, f"{status} {answer}")
+    check("the scan is echoed",
+          (answer or {}).get("deployment", {}).get("packages") ==
+          [{"package": "libz", "version": "1.0.0"}]
+          and (answer or {}).get("deployment", {}).get("last_scan_day") == 2, answer)
+    status, answer = call("POST", "/deployments/d1/scans",
+                          {"day": 3, "packages": [{"package": "libz", "version": "9.9.9"}]},
+                          token="scanner-token", key=new_key())
+    check("a version that has not been released is 409", status == 409, f"{status} {answer}")
+    check("the refusal is unknown_release", error_code(answer) == "unknown_release", answer)
+    status, answer = call("POST", "/deployments/d1/scans",
+                          {"day": 3, "packages": [{"package": "libz", "version": "1.0.0"},
+                                                   {"package": "libz", "version": "1.0.0"}]},
+                          token="scanner-token", key=new_key())
+    check("a package listed twice is 422", status == 422, f"{status} {answer}")
+    status, answer = call("POST", "/deployments/d1/scans", {"day": 3, "packages": []},
+                          token="scanner-token", key=new_key())
+    check("an empty scan answers 200", status == 200, f"{status} {answer}")
+    check("an empty scan means the deployment runs nothing",
+          (answer or {}).get("deployment", {}).get("packages") == [], answer)
+    status, answer = call("POST", "/deployments/ghost/scans", {"day": 3, "packages": []},
+                          token="scanner-token", key=new_key())
+    check("a scan of a deployment that does not exist is 404", status == 404, f"{status} {answer}")
+    status, answer = call("POST", "/deployments/d1/scans", {"day": 3, "packages": []},
+                          token="team-token-t1", key=new_key())
+    check("a team may not report a scan", status == 403, f"{status} {answer}")
+
+    reset()
+    call("POST", "/deployments/d1/scans",
+         {"day": 0, "packages": [{"package": "libz", "version": "1.0.0"}]},
+         token="scanner-token", key=new_key())
+    status, answer = call("POST", "/deployments/d1/changes", {"day": 4, "criticality": 5},
+                          token="ops-token", key=new_key())
+    check("a change answers 200 with the deployment", status == 200, f"{status} {answer}")
+    check("the change is echoed",
+          (answer or {}).get("deployment", {}).get("criticality") == 5, answer)
+    check("a change does not move what the deployment runs",
+          (answer or {}).get("deployment", {}).get("packages") == [], answer)
+    for body in ({"day": 4}, {"criticality": 5}, {"day": 4, "criticality": 9},
+                 {"day": 4, "windows": []}, {"day": 4, "criticality": 2, "extra": 1}):
+        status, answer = call("POST", "/deployments/d1/changes", body, token="ops-token",
+                              key=new_key())
+        check(f"a change of {body} is refused", status == 422, f"{status} {answer}")
+    status, answer = call("POST", "/deployments/d1/changes", {"day": 4, "windows": [1, 4]},
+                          token="ops-token", key=new_key())
+    check("a change of the windows answers 200", status == 200, f"{status} {answer}")
+    check("the windows are echoed",
+          (answer or {}).get("deployment", {}).get("windows") == [1, 4], answer)
+    status, answer = call("POST", "/deployments/d1/changes", {"day": 4, "criticality": 2},
+                          token="scanner-token", key=new_key())
+    check("a scanner may not change a deployment", status == 403, f"{status} {answer}")
+
+    reset()
+    key = new_key()
+    body = {"package": "libz", "version": "1.0.0", "day": 0}
+    first = call("POST", "/releases", body, token="feed-token", key=key)
+    check("the feed's first answer is 201", first[0] == 201, f"{first}")
+    call("POST", "/tokens", {"role": "feed", "token": "feed-token-2", "day": 0},
+         token="ops-token", key=new_key())
+    again = call("POST", "/releases", body, token="feed-token-2", key=key)
+    check("the caller's new token still knows the key", again[0] == 201, f"{again}")
+    check("the answer is the first answer", again[1] == first[1], f"{first[1]} vs {again[1]}")
+
     # --- the limits --------------------------------------------------------
     baseline = []
     for _ in range(10):

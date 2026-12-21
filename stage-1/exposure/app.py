@@ -156,6 +156,10 @@ class App:
             Route("GET", "/deployments/{deployment_id}", ("team", "ops"), False, False,
                   parse_deployment, act_deployment),
             Route("POST", "/tokens", ("ops",), True, True, parse_token, act_token),
+            Route("POST", "/deployments/{deployment_id}/scans", ("scanner",), True, True,
+                  parse_scan, act_scan),
+            Route("POST", "/deployments/{deployment_id}/changes", ("ops",), True, True,
+                  parse_change, act_change),
             Route("POST", "/releases", ("feed",), True, True, parse_release, act_release),
             Route("POST", "/advisories", ("feed",), True, True, parse_advisory, act_advisory),
             Route("POST", "/advisories/{advisory_id}/exploited", ("feed",), True, True,
@@ -337,6 +341,78 @@ def token_of(body, target):
     if isinstance(named, str) and named and named != token:
         raise v.validation_failed("the body names two tokens")
     return token
+
+
+# --- scans and changes --------------------------------------------------------------------
+
+def parse_scan(context):
+    """What the scanner reports the deployment runs (spec §8)."""
+    deployment_id = context.path_params["deployment_id"]
+    if deployment_id not in context.state["deployments"]:
+        raise not_found("there is no such deployment")
+    body = context.body()
+    v.only_fields(body, {"day", "packages"})
+    v.need_fields(body, {"day", "packages"})
+    running = []
+    seen = set()
+    for entry in v.want_list(body["packages"], "packages"):
+        entry = v.want_object(entry, "package")
+        v.only_fields(entry, {"package", "version"}, "package")
+        v.need_fields(entry, {"package", "version"}, "package")
+        package = v.want_package(entry["package"], "package")
+        version = versions.want_version(entry["version"], "version")
+        if package in seen:
+            raise v.validation_failed("a package is listed twice")
+        seen.add(package)
+        running.append({"package": package, "version": version})
+    return {"deployment_id": deployment_id, "day": v.want_day(body["day"]), "packages": running}
+
+
+def act_scan(context, scan):
+    """The deployment runs what the scanner reported, and nothing else (spec §8)."""
+    context.accept_day(scan["day"])
+    released = context.state["releases"]
+    for entry in scan["packages"]:
+        if entry["version"] not in released.get(entry["package"], {}):
+            raise ApiError(409, "unknown_release", "that version has not been released")
+    context.set(("deployments", scan["deployment_id"], "packages"), scan["packages"])
+    context.set(("deployments", scan["deployment_id"], "last_scan_day"), scan["day"])
+    return 200, {"deployment": view_of_deployment(context.state["deployments"][scan["deployment_id"]])}
+
+
+def parse_change(context):
+    """The change a body asks for (spec §8)."""
+    deployment_id = context.path_params["deployment_id"]
+    if deployment_id not in context.state["deployments"]:
+        raise not_found("there is no such deployment")
+    body = context.body()
+    v.only_fields(body, {"day", "criticality", "windows"})
+    v.need_fields(body, {"day"})
+    if "criticality" not in body and "windows" not in body:
+        raise v.validation_failed("a change carries at least one of criticality and windows")
+    change = {"deployment_id": deployment_id, "day": v.want_day(body["day"])}
+    if "criticality" in body:
+        change["criticality"] = v.want_criticality(body["criticality"])
+    if "windows" in body:
+        change["windows"] = v.want_windows(body["windows"])
+    return change
+
+
+def act_change(context, change):
+    """The deployment has the new values from the change's day on (spec §8).
+
+    The day a change carries is the day it is accepted on, and the day never goes
+    backwards, so the new values are in force from that day on — which is the day the
+    service is on. A change does not move what the deployment runs.
+    """
+    context.accept_day(change["day"])
+    deployment_id = change["deployment_id"]
+    if "criticality" in change:
+        context.set(("deployments", deployment_id, "criticality"), change["criticality"])
+    if "windows" in change:
+        context.set(("deployments", deployment_id, "windows"), change["windows"])
+    return 200, {"deployment": view_of_deployment(
+        context.state["deployments"][deployment_id])}
 
 
 # --- releases -----------------------------------------------------------------------------
