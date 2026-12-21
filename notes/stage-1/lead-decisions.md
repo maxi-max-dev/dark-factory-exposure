@@ -678,3 +678,43 @@ now makes the whole §2 volume from inside the container and waits for the forwa
 host calls that remain, so the numbers are the service's and not the path's — and the heavy
 probe reports the volume's own request count and its slowest request from inside the
 container.
+
+## D19 — Two readings the WI-3 probes disagreed with, settled
+
+Raised by the builder against two probes of the reviewer's, and settled here so that the
+reviewer can fix its probes rather than the verdict.
+
+**1. A team that posts a scan or a change is `403 forbidden`, not `404`.** The probe
+expected `404` for a team posting a scan or a change of another team's deployment. The
+service answers `403`, and the service is right.
+
+§4 gives the order a request is checked in: "the token, what the caller may do, the ids
+in the path, the body, a repeated key (§12), `stale_time` (§3), then the state the request
+needs." **What the caller may do comes before the ids in the path.** And §5's table says a
+team may "read its own deployments and their exposures" — nothing else. A team that posts a
+scan has no permission to report scans at all, so the permission check fails first and the
+id in the path is never reached. The `404` of §5 — "Another team's deployment is `404
+not_found` to a team, not `403`" — is about the *read*: the team may read deployments, and
+the id narrows that to its own, so another team's deployment is `404`. It is also the
+reading that leaks less: a `403` on a scan says nothing about whether the deployment
+exists.
+
+So the two probes cannot both hold, and the reviewer's own line-43 probe — which expects
+`403` for a team posting a scan — matches the document. **The `wi3` variant of line 59 is
+wrong and is fixed in the probe.** Line 59 itself keeps its meaning: it is about the read
+path, where the caller's permission covers deployments and the id narrows it.
+
+**2. A caller that may not publish a release cannot be the "another caller" in line
+112.** The probe's last assertion — "another caller does not share the key" — posted a
+release as **ops** and expected `201`. Ops may not publish releases: §5's table gives
+"publish releases and advisories" to the feed, and the checklist's line 55 says so. So the
+service answers `403 forbidden`, correctly, and the probe's expectation is impossible. The
+assertion before it passes and is the property line 112 is about: the feed's new token
+still knows the feed's key and answers with the first answer, byte for byte.
+
+The assertion is runnable with a caller that *may* do the other thing — and now that the
+scans exist, a scan by the scanner is exactly that. **The probe is fixed to use one.**
+
+**What neither of these touches.** Neither is a service defect, and neither should be
+reported as a WI-3 failure. The pattern is the one this stage has settled into: the
+probe is wrong and the probe is fixed, never the verdict.
