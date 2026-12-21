@@ -185,12 +185,25 @@ def other_team_is_not_found(ctx):
 
 @case("59", "another team's deployment is 404 to a team that asks to change it", wi="wi3")
 def other_team_is_not_found_when_changing(ctx):
+    """A team that posts is refused before the id in the path is read (§4's order).
+
+    A team may only read its own deployments, so a team that reports a scan or asks
+    for a change has no permission to do that at all: the refusal is 403 whatever the
+    id says. Line 59's 404 is about the read, and the wi1 probe covers it.
+    """
     answer = ctx.team("t1").post("/deployments/d2/scans", {"day": 0, "packages": []},
                                  key=new_key())
-    ctx.expect(answer, 404)
+    ctx.expect(answer, 403)
+    ctx.expect(answer, 403, "forbidden")
     answer = ctx.team("t1").post("/deployments/d2/changes", {"day": 0, "criticality": 2},
                                  key=new_key())
+    ctx.expect(answer, 403)
+    ctx.expect(answer, 403, "forbidden")
+    # The scanner may report a scan of any deployment, so there the id is what counts.
+    answer = ctx.scanner.post("/deployments/ghost/scans", {"day": 0, "packages": []},
+                               key=new_key())
     ctx.expect(answer, 404)
+    ctx.expect(answer, 404, "not_found")
 
 
 # --------------------------------------------------------------------------- §5 tokens
@@ -607,9 +620,20 @@ def keys_belong_to_the_caller(ctx):
     ctx.expect(again, 201)
     ctx.check(again.text == first.text,
               f"the answer is not the first one: {first.text[:200]} vs {again.text[:200]}")
-    # Another caller does not share the key.
-    other = ctx.ops.post("/releases", {"package": "liby", "version": "1.0.0", "day": 0},
-                          key=key)
-    ctx.expect(other, 201)
+    # Another caller does not share the key. The scanner may report a scan, so its use
+    # of the feed's key is a new request and not a reuse; ops may not publish, so a
+    # release posted as ops would be refused before the key was ever consulted.
+    other = ctx.scanner.post("/deployments/d1/scans",
+                              {"day": 0, "packages": [{"package": "libz",
+                                                       "version": "1.0.0"}]},
+                              key=key)
+    ctx.expect(other, 200)
+    # And the same key in the feed's own hands is still the feed's.
+    feed_again = ctx.ops.request("POST", "/releases", body=body,
+                                 headers={"Authorization": "Bearer feed-token-2"}, key=key)
+    ctx.expect(feed_again, 201)
+    ctx.check(feed_again.text == first.text,
+              f"the answer is not the first one: {first.text[:200]} vs "
+              f"{feed_again.text[:200]}")
 
 
