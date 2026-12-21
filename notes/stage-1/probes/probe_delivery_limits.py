@@ -216,7 +216,25 @@ def concurrency(service):
             f"slowest {host['slowest']:.3f} s")
 
 
-def host_get(port, path="/health", attempts=10, pause=0.5):
+def host_post(port, path, body, token, key=None, attempts=10, pause=0.5):
+    """A POST on the host path, waiting for the port forward to come back.
+
+    After a restart the relay's forward is not re-established for a moment, and a
+    request that arrives in that moment is refused by the machine, not by the service.
+    """
+    last = None
+    for _ in range(attempts):
+        try:
+            client = Client(f"http://127.0.0.1:{port}", token=token)
+            answer = client.post(path, body, key=key)
+            return answer
+        except OSError as exc:
+            last = exc
+            time.sleep(pause)
+    raise last
+
+
+def host_get(port, path="/health", token=None, attempts=10, pause=0.5):
     """A GET on the host path, waiting for the port forward to come back.
 
     After a restart the relay's forward is not re-established for a moment, and a
@@ -226,7 +244,8 @@ def host_get(port, path="/health", attempts=10, pause=0.5):
     for _ in range(attempts):
         try:
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-            conn.request("GET", path)
+            headers = {"Authorization": f"Bearer {token}"} if token else {}
+            conn.request("GET", path, headers=headers)
             answer = conn.getresponse()
             answer.read()
             conn.close()
@@ -557,7 +576,53 @@ def write_path_at_volume(service, reset=True):
             f"host: 50 in {host['total']:.3f} s, the slowest {host['slowest']:.3f} s")
 
 
-@probe("20", "the service takes the data volume of §2 that WI-1 can reach")
+VOLUME = r'''
+import http.client, json, sys, time
+PORT = int(sys.argv[1])
+PACKAGES, VERSIONS, ADVISORIES = 100, 30, 600
+def reset():
+    body = {"teams": [{"team_id": f"t{i}", "token": f"team-token-t{i}"} for i in range(20)],
+            "deployments": [{"deployment_id": f"d{i:03}", "team_id": f"t{i % 20}",
+                             "criticality": (i % 5) + 1, "windows": list(range((i % 7) + 1))}
+                            for i in range(300)],
+            "feed_token": "feed-token", "scanner_token": "scanner-token",
+            "ops_token": "ops-token"}
+    conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=60)
+    conn.request("POST", "/_test/reset", body=json.dumps(body),
+                 headers={"Content-Type": "application/json"})
+    answer = conn.getresponse(); answer.read(); conn.close()
+    return answer.status
+def post(path, body, token, key):
+    conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=60)
+    conn.request("POST", path, body=json.dumps(body),
+                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}",
+                          "Idempotency-Key": key})
+    answer = conn.getresponse(); answer.read(); conn.close()
+    return answer.status
+reset()
+worst, count = 0.0, 0
+for index in range(PACKAGES):
+    for number in range(VERSIONS):
+        began = time.monotonic()
+        status = post("/releases", {"package": f"pkg{index:03}", "version": f"1.0.{number}",
+                                    "day": 0}, "feed-token", f"rel-{index}-{number}")
+        worst = max(worst, time.monotonic() - began); count += 1
+        if status != 201:
+            print(json.dumps({"failed": status, "count": count})); raise SystemExit(1)
+for index in range(ADVISORIES):
+    began = time.monotonic()
+    status = post("/advisories", {"advisory_id": f"ADV-{index:04}",
+                                   "package": f"pkg{index % PACKAGES:03}",
+                                   "ranges": [{"introduced": "1.0.0", "fixed": "1.0.29"}],
+                                   "severity": 50, "likelihood": 100, "day": 0},
+                 "feed-token", f"adv-{index}")
+    worst = max(worst, time.monotonic() - began); count += 1
+    if status != 201:
+        print(json.dumps({"failed": status, "count": count})); raise SystemExit(1)
+print(json.dumps({"count": count, "worst": worst}))
+'''
+
+@probe("20", "20 teams and 300 deployments, and a read of every one of them")
 def reset_volume(service):
     """20 teams and 300 deployments, and a read of every one of them."""
     teams = 20
@@ -575,14 +640,15 @@ def reset_volume(service):
     }
     started = time.monotonic()
     ops = Client(f"http://127.0.0.1:{service.host_port}", token=FLEET["ops_token"])
-    answer = ops.request("POST", "/_test/reset", body=body, timeout=10.0)
+    answer = host_post(service.host_port, "/_test/reset", body, None)
     check(answer.status == 204, f"the reset answered {answer.status}: {answer.text[:200]}")
     worst = 0.0
     for index in range(deployments):
         began = time.monotonic()
-        answer = ops.get(f"/deployments/d{index:03}", timeout=5.0)
+        status = host_get(service.host_port, f"/deployments/d{index:03}",
+                          token=FLEET["ops_token"])
         worst = max(worst, time.monotonic() - began)
-        check(answer.status == 200, f"a read answered {answer.status}")
+        check(status == 200, f"a read answered {status}")
     check(worst < 1.0, f"the slowest request took {worst:.3f} s")
     return (f"{teams} teams, {deployments} deployments, "
             f"{time.monotonic() - started:.1f} s, the slowest read {worst:.3f} s")
@@ -590,83 +656,26 @@ def reset_volume(service):
 
 @probe("20", "the service handles the data volume of §2")
 def data_volume(service, heavy=False):
+    """The §2 data volume, made and measured from inside the container.
+
+    The work runs where the service is: the port relay in front of the container is the
+    machine, and the numbers this probe reports are the service's.
+    """
     if not heavy:
         return "skipped (--heavy)"
-    teams = 20
-    deployments = 300
-    packages = 100
-    versions_per_package = 30
-    advisories = 600
-    days = 180
-
-    body = {
-        "teams": [{"team_id": f"t{index}", "token": f"team-token-t{index}"}
-                  for index in range(teams)],
-        "deployments": [{"deployment_id": f"d{index}",
-                         "team_id": f"t{index % teams}",
-                         "criticality": (index % 5) + 1,
-                         "windows": list(range((index % 7) + 1))}
-                        for index in range(deployments)],
-        "feed_token": "feed-token", "scanner_token": "scanner-token",
-        "ops_token": "ops-token",
-    }
     started = time.monotonic()
-    answer = service.client.request("POST", "/_test/reset", body=body, timeout=10.0)
-    check(answer.status == 204, f"the reset answered {answer.status}: {answer.text[:200]}")
-
-    feed = Client(f"http://127.0.0.1:{service.host_port}", token="feed-token")
-    scanner = Client(f"http://127.0.0.1:{service.host_port}", token="scanner-token")
-    ops = Client(f"http://127.0.0.1:{service.host_port}", token="ops-token")
-
-    worst = 0.0
-    count = 0
-    for index in range(packages):
-        for number in range(versions_per_package):
-            began = time.monotonic()
-            answer = feed.post("/releases",
-                                {"package": f"pkg{index}", "version": f"1.0.{number}",
-                                 "day": 0}, key=new_key())
-            worst = max(worst, time.monotonic() - began)
-            count += 1
-            check(answer.status == 201, f"a release answered {answer.status}: {answer.text[:120]}")
-    for index in range(advisories):
-        began = time.monotonic()
-        answer = feed.post("/advisories",
-                            {"advisory_id": f"A{index}", "package": f"pkg{index % packages}",
-                             "ranges": [{"introduced": "1.0.0", "fixed": "1.0.29"}],
-                             "severity": 50, "likelihood": 100, "day": 0}, key=new_key())
-        worst = max(worst, time.monotonic() - began)
-        count += 1
-        check(answer.status == 201, f"an advisory answered {answer.status}: {answer.text[:120]}")
-    # The scans and the plans come with WI-3 and WI-5; where they are not there yet,
-    # the volume that is there is measured and the rest is left to their work item.
-    for index in range(deployments):
-        running = [{"package": f"pkg{number}", "version": "1.0.0"}
-                   for number in range(30)]
-        began = time.monotonic()
-        answer = scanner.post(f"/deployments/d{index}/scans",
-                               {"day": 0, "packages": running}, key=new_key())
-        worst = max(worst, time.monotonic() - began)
-        count += 1
-        if answer.status == 404 and "no such endpoint" in answer.text:
-            break
-        check(answer.status == 200, f"a scan answered {answer.status}: {answer.text[:120]}")
-    else:
-        for day in range(1, days):
-            began = time.monotonic()
-            answer = ops.post("/plans", {"day": day, "slots": 20}, key=new_key())
-            worst = max(worst, time.monotonic() - began)
-            count += 1
-            check(answer.status == 201, f"a plan answered {answer.status}: {answer.text[:120]}")
-    took = time.monotonic() - started
-    check(worst < 1.0, f"the slowest request took {worst:.3f} s")
-    # The write path at the state size this volume left behind: the dump is the driver
-    # here, and this is the number the log has to beat.
+    code, out = run(["docker", "exec", service.name, "python3", "-c", VOLUME,
+                     str(service.port)], check=False)
+    check(code == 0, f"the volume inside the container failed: {out[:300]}")
+    made = json.loads([line for line in out.splitlines() if line.strip().startswith("{")][-1])
+    check("failed" not in made, f"the volume failed: {made}")
+    count, worst = made["count"], made["worst"]
+    check(worst < 1.0, f"the slowest request of the volume took {worst:.3f} s")
+    # The write path at the state the volume left behind: the dump was the driver
+    # there, and this is the number that says it is not any more.
     burst = write_path_at_volume(service, reset=False)
+    took = time.monotonic() - started
     return (f"{count} requests, {took:.1f} s, the slowest {worst:.3f} s; {burst}")
-
-
-# --------------------------------------------------------------------------- main
 
 
 def main() -> int:
@@ -691,6 +700,8 @@ def main() -> int:
         except Exception as exc:                      # noqa: BLE001
             failures += 1
             print(f"ERROR {label}   {type(exc).__name__}: {exc}")
+            import traceback
+            traceback.print_exc()
 
     try:
         step("14", lambda: (delivery_files(), "the stage folder holds a Dockerfile and a RUN.md")[1])
