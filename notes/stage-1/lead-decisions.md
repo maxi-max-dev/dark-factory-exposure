@@ -718,3 +718,50 @@ scans exist, a scan by the scanner is exactly that. **The probe is fixed to use 
 **What neither of these touches.** Neither is a service defect, and neither should be
 reported as a WI-3 failure. The pattern is the one this stage has settled into: the
 probe is wrong and the probe is fixed, never the verdict.
+
+## WI-3 — accepted
+
+**Accepted at `bcaac2a59f8f3e8f89a1b8af7eed1e9a6952cd9f`**, on the reviewer's own verdict,
+against a pinned build of that revision — extracted with `git archive bcaac2a stage-1`,
+because WI-4 was already in the working tree.
+
+**What the reviewer ran.** The WI-1 subset of its probes 33 with 0 failures, the WI-2
+subset 26 with 0 failures, the WI-3 subset 24 with 0 failures, and the delivery script
+11 pass 0 fail.
+
+**Both probe findings settled as D19 records them, and the verdict did not move:** the
+probes were wrong and the probes were fixed. The team that reports a scan or asks for a
+change is `403` whatever the id says, and line 59's `404` is the read; and line 112's last
+assertion now uses the scanner, which may report a scan, so the feed's key used by another
+caller is a new request and not a reuse.
+
+**Lines verified.** 11, 25, 35, 36, 42, 43, 55-65, 76-86, 111 (for the six of §12's seven
+that exist now), 112, 123-125, 131, 132 — plus WI-1's and WI-2's lines unchanged.
+**Deferred, not failures:** 111 for the plans (WI-5's), 129 (the plan's upgrades, WI-5's),
+134 (an exposure needs WI-4), 28, 127 and the rest.
+
+**What the reviewer read in the code, for what the probes cannot reach.** `parse_scan`
+checks the deployment in the path before the body and the body before the state; a package
+listed twice is `422`; `act_scan` checks the releases **before** it changes anything, so a
+scan of an unreleased version is `409 unknown_release` and leaves the deployment running
+what it ran; the scan sets the packages and the last scan day and nothing else, so it moves
+neither the criticality nor the windows; and a change carries the day it is accepted on,
+with the day never going backwards, so the new values are in force from that day on.
+
+**That last one is the bridge to WI-5**, and it is worth naming: a plan asks for the fleet
+*as it stands on the plan's day*, so the settings history has to be kept by day rather than
+overwritten in place. If it were overwritten, every plan would see the latest settings
+rather than the settings of its day, and §8's "the plans asked for after the change use
+them" would hold only by accident.
+
+**The numbers.** At the §2 volume: 50 concurrent writes in 0.044 s, the slowest 0.038 s, at
+a 1,214.4 KiB state — every request inside the 1 s the line asks for; the volume's own
+3,600 requests in 10.0 s, the slowest 0.015 s; the restart with 84.2 KiB of log healthy
+0.26 s after; and the keyed request across the SIGKILL answering with its first answer.
+
+**The write-path figure the stage report quotes is the reviewer's**, with the workload
+stated beside it: 0.260-0.334 s at 79.8 KiB, against the builder's 0.016-0.045 s at
+36.7 KiB. They are not the same measurement — the reviewer's burst carries a key and
+rotates the token on every write, so it is two state changes per request and a bigger
+replay store — and the graded suite's traffic is keyed too, so the heavier figure is the
+one that describes the service under the traffic it will actually get.
