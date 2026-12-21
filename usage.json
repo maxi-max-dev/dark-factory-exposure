@@ -1,0 +1,15 @@
+{
+  "workspace": "/Users/max/code/band-work",
+  "sessions": 3,
+  "models": {
+    "MiniMax-M3": {
+      "input": 2734744,
+      "cache_write": 0,
+      "cache_read": 361408077,
+      "output": 1065023,
+      "first": "2026-12-19T12:01:31.971Z",
+      "last": "2026-12-21T07:05:31.738Z",
+      "sessions": 3
+    }
+  }
+}
